@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Photo Search</string>
+    <string name="search_hint">Search photos by text, tags, or phone number…</string>
+    <string name="all_filter">All</string>
+    <string name="business_cards_filter">Business Cards</string>
+    <string name="tags_filter">Tags</string>
+    <string name="no_results">No photos found</string>
+    <string name="indexing">Indexing photos…</string>
+    <string name="indexed_photos">Indexed: %1$d photos</string>
+    <string name="total_photos">Total: %1$d photos</string>
+    <string name="index_now">Index Now</string>
+    <string name="index_only_while_charging">Index only while charging</string>
+    <string name="permission_required">Storage permission required</string>
+    <string name="grant_permission">Grant Permission</string>
+    <string name="detected_text">Detected Text</string>
+    <string name="phone_numbers">Phone Numbers</string>
+    <string name="tags">Tags</string>
+    <string name="copy">Copy</string>
+    <string name="dial">Dial</string>
+    <string name="close">Close</string>
+    <string name="indexing_notification_title">Indexing Photos</string>
+    <string name="indexing_notification_progress">Processing %1$d of %2$d</string>
+    <string name="indexing_notification_channel">Photo Indexing</string>
+    <string name="indexing_notification_channel_desc">Shows progress of photo indexing</string>
+</resources>

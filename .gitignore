@@ -1,0 +1,29 @@
+# Build
+.gradle/
+.kotlin/
+build/
+**/build/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local / IDE
+local.properties
+.idea/
+*.iml
+.DS_Store
+*.swp
+
+# Signing secrets — never commit these
+*.keystore
+*.jks
+*.p12
+release.keystore
+KEYSTORE_INFO.md
+
+# Downloaded vision models (run scripts/fetch_landmark_models.sh)
+app/src/main/assets/landmark_models/*.tflite
+app/src/main/assets/landmark_models/*_labels.txt

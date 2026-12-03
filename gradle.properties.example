@@ -1,0 +1,5 @@
+# Copy the values you need into ~/.gradle/gradle.properties (not into this repo).
+# PHOTOSEARCH_STORE_FILE=/absolute/path/to/release.keystore
+# PHOTOSEARCH_STORE_PASSWORD=
+# PHOTOSEARCH_KEY_ALIAS=photo-search
+# PHOTOSEARCH_KEY_PASSWORD=

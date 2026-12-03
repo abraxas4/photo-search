@@ -1,0 +1,2432 @@
+{
+  "countries": [
+    {
+      "code": "AD",
+      "en": "AD",
+      "ko": "안도라"
+    },
+    {
+      "code": "AE",
+      "en": "United Arab Emirates",
+      "ko": "아랍에미리트"
+    },
+    {
+      "code": "AF",
+      "en": "AF",
+      "ko": "아프가니스탄"
+    },
+    {
+      "code": "AG",
+      "en": "AG",
+      "ko": "앤티가 바부다"
+    },
+    {
+      "code": "AI",
+      "en": "AI",
+      "ko": "앵귈라"
+    },
+    {
+      "code": "AL",
+      "en": "AL",
+      "ko": "알바니아"
+    },
+    {
+      "code": "AM",
+      "en": "AM",
+      "ko": "아르메니아"
+    },
+    {
+      "code": "AO",
+      "en": "AO",
+      "ko": "앙골라"
+    },
+    {
+      "code": "AQ",
+      "en": "AQ",
+      "ko": "남극"
+    },
+    {
+      "code": "AR",
+      "en": "Argentina",
+      "ko": "아르헨티나"
+    },
+    {
+      "code": "AS",
+      "en": "AS",
+      "ko": "아메리칸사모아"
+    },
+    {
+      "code": "AT",
+      "en": "Austria",
+      "ko": "오스트리아"
+    },
+    {
+      "code": "AU",
+      "en": "Australia",
+      "ko": "호주"
+    },
+    {
+      "code": "AW",
+      "en": "AW",
+      "ko": "아루바"
+    },
+    {
+      "code": "AX",
+      "en": "AX",
+      "ko": "올란드 제도"
+    },
+    {
+      "code": "AZ",
+      "en": "AZ",
+      "ko": "아제르바이잔"
+    },
+    {
+      "code": "BA",
+      "en": "BA",
+      "ko": "보스니아 헤르체고비나"
+    },
+    {
+      "code": "BB",
+      "en": "BB",
+      "ko": "바베이도스"
+    },
+    {
+      "code": "BD",
+      "en": "Bangladesh",
+      "ko": "방글라데시"
+    },
+    {
+      "code": "BE",
+      "en": "Belgium",
+      "ko": "벨기에"
+    },
+    {
+      "code": "BF",
+      "en": "BF",
+      "ko": "부르키나파소"
+    },
+    {
+      "code": "BG",
+      "en": "BG",
+      "ko": "불가리아"
+    },
+    {
+      "code": "BH",
+      "en": "BH",
+      "ko": "바레인"
+    },
+    {
+      "code": "BI",
+      "en": "BI",
+      "ko": "부룬디"
+    },
+    {
+      "code": "BJ",
+      "en": "BJ",
+      "ko": "베냉"
+    },
+    {
+      "code": "BL",
+      "en": "BL",
+      "ko": "생바르텔레미"
+    },
+    {
+      "code": "BM",
+      "en": "BM",
+      "ko": "버뮤다"
+    },
+    {
+      "code": "BN",
+      "en": "BN",
+      "ko": "브루나이"
+    },
+    {
+      "code": "BO",
+      "en": "BO",
+      "ko": "볼리비아"
+    },
+    {
+      "code": "BQ",
+      "en": "BQ",
+      "ko": "보네르"
+    },
+    {
+      "code": "BR",
+      "en": "Brazil",
+      "ko": "브라질"
+    },
+    {
+      "code": "BS",
+      "en": "BS",
+      "ko": "바하마"
+    },
+    {
+      "code": "BT",
+      "en": "BT",
+      "ko": "부탄"
+    },
+    {
+      "code": "BV",
+      "en": "BV",
+      "ko": "부베섬"
+    },
+    {
+      "code": "BW",
+      "en": "BW",
+      "ko": "보츠와나"
+    },
+    {
+      "code": "BY",
+      "en": "BY",
+      "ko": "벨라루스"
+    },
+    {
+      "code": "BZ",
+      "en": "BZ",
+      "ko": "벨리즈"
+    },
+    {
+      "code": "CA",
+      "en": "Canada",
+      "ko": "캐나다"
+    },
+    {
+      "code": "CC",
+      "en": "CC",
+      "ko": "코코스 제도"
+    },
+    {
+      "code": "CD",
+      "en": "CD",
+      "ko": "콩고민주공화국"
+    },
+    {
+      "code": "CF",
+      "en": "CF",
+      "ko": "중앙아프리카 공화국"
+    },
+    {
+      "code": "CG",
+      "en": "CG",
+      "ko": "콩고공화국"
+    },
+    {
+      "code": "CH",
+      "en": "Switzerland",
+      "ko": "스위스"
+    },
+    {
+      "code": "CI",
+      "en": "CI",
+      "ko": "코트디부아르"
+    },
+    {
+      "code": "CK",
+      "en": "CK",
+      "ko": "쿡 제도"
+    },
+    {
+      "code": "CL",
+      "en": "Chile",
+      "ko": "칠레"
+    },
+    {
+      "code": "CM",
+      "en": "CM",
+      "ko": "카메룬"
+    },
+    {
+      "code": "CN",
+      "en": "China",
+      "ko": "중국"
+    },
+    {
+      "code": "CO",
+      "en": "Colombia",
+      "ko": "콜롬비아"
+    },
+    {
+      "code": "CR",
+      "en": "CR",
+      "ko": "코스타리카"
+    },
+    {
+      "code": "CU",
+      "en": "CU",
+      "ko": "쿠바"
+    },
+    {
+      "code": "CV",
+      "en": "CV",
+      "ko": "카보베르데"
+    },
+    {
+      "code": "CW",
+      "en": "CW",
+      "ko": "퀴라소"
+    },
+    {
+      "code": "CX",
+      "en": "CX",
+      "ko": "크리스마스섬"
+    },
+    {
+      "code": "CY",
+      "en": "CY",
+      "ko": "키프로스"
+    },
+    {
+      "code": "CZ",
+      "en": "Czech Republic",
+      "ko": "체코"
+    },
+    {
+      "code": "DE",
+      "en": "Germany",
+      "ko": "독일"
+    },
+    {
+      "code": "DJ",
+      "en": "DJ",
+      "ko": "지부티"
+    },
+    {
+      "code": "DK",
+      "en": "Denmark",
+      "ko": "덴마크"
+    },
+    {
+      "code": "DM",
+      "en": "DM",
+      "ko": "도미니카 연방"
+    },
+    {
+      "code": "DO",
+      "en": "DO",
+      "ko": "도미니카 공화국"
+    },
+    {
+      "code": "DZ",
+      "en": "DZ",
+      "ko": "알제리"
+    },
+    {
+      "code": "EC",
+      "en": "EC",
+      "ko": "에콰도르"
+    },
+    {
+      "code": "EE",
+      "en": "EE",
+      "ko": "에스토니아"
+    },
+    {
+      "code": "EG",
+      "en": "Egypt",
+      "ko": "이집트"
+    },
+    {
+      "code": "EH",
+      "en": "EH",
+      "ko": "서사하라"
+    },
+    {
+      "code": "ER",
+      "en": "ER",
+      "ko": "에리트레아"
+    },
+    {
+      "code": "ES",
+      "en": "Spain",
+      "ko": "스페인"
+    },
+    {
+      "code": "ET",
+      "en": "ET",
+      "ko": "에티오피아"
+    },
+    {
+      "code": "FI",
+      "en": "Finland",
+      "ko": "핀란드"
+    },
+    {
+      "code": "FJ",
+      "en": "FJ",
+      "ko": "피지"
+    },
+    {
+      "code": "FK",
+      "en": "FK",
+      "ko": "포클랜드 제도"
+    },
+    {
+      "code": "FM",
+      "en": "FM",
+      "ko": "미크로네시아"
+    },
+    {
+      "code": "FO",
+      "en": "FO",
+      "ko": "페로 제도"
+    },
+    {
+      "code": "FR",
+      "en": "France",
+      "ko": "프랑스"
+    },
+    {
+      "code": "GA",
+      "en": "GA",
+      "ko": "가봉"
+    },
+    {
+      "code": "GB",
+      "en": "United Kingdom",
+      "ko": "영국"
+    },
+    {
+      "code": "GD",
+      "en": "GD",
+      "ko": "그레나다"
+    },
+    {
+      "code": "GE",
+      "en": "GE",
+      "ko": "조지아"
+    },
+    {
+      "code": "GF",
+      "en": "GF",
+      "ko": "프랑스령 기아나"
+    },
+    {
+      "code": "GG",
+      "en": "GG",
+      "ko": "건지섬"
+    },
+    {
+      "code": "GH",
+      "en": "GH",
+      "ko": "가나"
+    },
+    {
+      "code": "GI",
+      "en": "GI",
+      "ko": "지브롤터"
+    },
+    {
+      "code": "GL",
+      "en": "GL",
+      "ko": "그린란드"
+    },
+    {
+      "code": "GM",
+      "en": "GM",
+      "ko": "감비아"
+    },
+    {
+      "code": "GN",
+      "en": "GN",
+      "ko": "기니"
+    },
+    {
+      "code": "GP",
+      "en": "GP",
+      "ko": "과들루프"
+    },
+    {
+      "code": "GQ",
+      "en": "GQ",
+      "ko": "적도 기니"
+    },
+    {
+      "code": "GR",
+      "en": "Greece",
+      "ko": "그리스"
+    },
+    {
+      "code": "GS",
+      "en": "GS",
+      "ko": "사우스조지아 사우스샌드위치 제도"
+    },
+    {
+      "code": "GT",
+      "en": "GT",
+      "ko": "과테말라"
+    },
+    {
+      "code": "GU",
+      "en": "GU",
+      "ko": "괌"
+    },
+    {
+      "code": "GW",
+      "en": "GW",
+      "ko": "기니비사우"
+    },
+    {
+      "code": "GY",
+      "en": "GY",
+      "ko": "가이아나"
+    },
+    {
+      "code": "HK",
+      "en": "Hong Kong",
+      "ko": "홍콩"
+    },
+    {
+      "code": "HM",
+      "en": "HM",
+      "ko": "허드 맥도널드 제도"
+    },
+    {
+      "code": "HN",
+      "en": "HN",
+      "ko": "온두라스"
+    },
+    {
+      "code": "HR",
+      "en": "HR",
+      "ko": "크로아티아"
+    },
+    {
+      "code": "HT",
+      "en": "HT",
+      "ko": "아이티"
+    },
+    {
+      "code": "HU",
+      "en": "Hungary",
+      "ko": "헝가리"
+    },
+    {
+      "code": "ID",
+      "en": "Indonesia",
+      "ko": "인도네시아"
+    },
+    {
+      "code": "IE",
+      "en": "IE",
+      "ko": "아일랜드"
+    },
+    {
+      "code": "IL",
+      "en": "Israel",
+      "ko": "이스라엘"
+    },
+    {
+      "code": "IM",
+      "en": "IM",
+      "ko": "맨섬"
+    },
+    {
+      "code": "IN",
+      "en": "India",
+      "ko": "인도"
+    },
+    {
+      "code": "IO",
+      "en": "IO",
+      "ko": "영국령 인도양 지역"
+    },
+    {
+      "code": "IQ",
+      "en": "Iraq",
+      "ko": "이라크"
+    },
+    {
+      "code": "IR",
+      "en": "Iran",
+      "ko": "이란"
+    },
+    {
+      "code": "IS",
+      "en": "IS",
+      "ko": "아이슬란드"
+    },
+    {
+      "code": "IT",
+      "en": "Italy",
+      "ko": "이탈리아"
+    },
+    {
+      "code": "JE",
+      "en": "JE",
+      "ko": "저지섬"
+    },
+    {
+      "code": "JM",
+      "en": "JM",
+      "ko": "자메이카"
+    },
+    {
+      "code": "JO",
+      "en": "JO",
+      "ko": "요르단"
+    },
+    {
+      "code": "JP",
+      "en": "Japan",
+      "ko": "일본"
+    },
+    {
+      "code": "KE",
+      "en": "Kenya",
+      "ko": "케냐"
+    },
+    {
+      "code": "KG",
+      "en": "KG",
+      "ko": "키르기스스탄"
+    },
+    {
+      "code": "KH",
+      "en": "KH",
+      "ko": "캄보디아"
+    },
+    {
+      "code": "KI",
+      "en": "KI",
+      "ko": "키리바시"
+    },
+    {
+      "code": "KM",
+      "en": "KM",
+      "ko": "코모로"
+    },
+    {
+      "code": "KN",
+      "en": "KN",
+      "ko": "세인트키츠 네비스"
+    },
+    {
+      "code": "KP",
+      "en": "KP",
+      "ko": "북한"
+    },
+    {
+      "code": "KR",
+      "en": "South Korea",
+      "ko": "한국"
+    },
+    {
+      "code": "KW",
+      "en": "KW",
+      "ko": "쿠웨이트"
+    },
+    {
+      "code": "KY",
+      "en": "KY",
+      "ko": "케이맨 제도"
+    },
+    {
+      "code": "KZ",
+      "en": "KZ",
+      "ko": "카자흐스탄"
+    },
+    {
+      "code": "LA",
+      "en": "LA",
+      "ko": "라오스"
+    },
+    {
+      "code": "LB",
+      "en": "LB",
+      "ko": "레바논"
+    },
+    {
+      "code": "LC",
+      "en": "LC",
+      "ko": "세인트루시아"
+    },
+    {
+      "code": "LI",
+      "en": "LI",
+      "ko": "리히텐슈타인"
+    },
+    {
+      "code": "LK",
+      "en": "LK",
+      "ko": "스리랑카"
+    },
+    {
+      "code": "LR",
+      "en": "LR",
+      "ko": "라이베리아"
+    },
+    {
+      "code": "LS",
+      "en": "LS",
+      "ko": "레소토"
+    },
+    {
+      "code": "LT",
+      "en": "LT",
+      "ko": "리투아니아"
+    },
+    {
+      "code": "LU",
+      "en": "LU",
+      "ko": "룩셈부르크"
+    },
+    {
+      "code": "LV",
+      "en": "LV",
+      "ko": "라트비아"
+    },
+    {
+      "code": "LY",
+      "en": "LY",
+      "ko": "리비아"
+    },
+    {
+      "code": "MA",
+      "en": "MA",
+      "ko": "모로코"
+    },
+    {
+      "code": "MC",
+      "en": "MC",
+      "ko": "모나코"
+    },
+    {
+      "code": "MD",
+      "en": "MD",
+      "ko": "몰도바"
+    },
+    {
+      "code": "ME",
+      "en": "ME",
+      "ko": "몬테네그로"
+    },
+    {
+      "code": "MF",
+      "en": "MF",
+      "ko": "생마르탱"
+    },
+    {
+      "code": "MG",
+      "en": "MG",
+      "ko": "마다가스카르"
+    },
+    {
+      "code": "MH",
+      "en": "MH",
+      "ko": "마셜 제도"
+    },
+    {
+      "code": "MK",
+      "en": "MK",
+      "ko": "북마케도니아"
+    },
+    {
+      "code": "ML",
+      "en": "ML",
+      "ko": "말리"
+    },
+    {
+      "code": "MM",
+      "en": "MM",
+      "ko": "미얀마"
+    },
+    {
+      "code": "MN",
+      "en": "MN",
+      "ko": "몽골"
+    },
+    {
+      "code": "MO",
+      "en": "MO",
+      "ko": "마카오"
+    },
+    {
+      "code": "MP",
+      "en": "MP",
+      "ko": "북마리아나 제도"
+    },
+    {
+      "code": "MQ",
+      "en": "MQ",
+      "ko": "마르티니크"
+    },
+    {
+      "code": "MR",
+      "en": "MR",
+      "ko": "모리타니"
+    },
+    {
+      "code": "MS",
+      "en": "MS",
+      "ko": "몬트세랫"
+    },
+    {
+      "code": "MT",
+      "en": "MT",
+      "ko": "몰타"
+    },
+    {
+      "code": "MU",
+      "en": "MU",
+      "ko": "모리셔스"
+    },
+    {
+      "code": "MV",
+      "en": "MV",
+      "ko": "몰디브"
+    },
+    {
+      "code": "MW",
+      "en": "MW",
+      "ko": "말라위"
+    },
+    {
+      "code": "MX",
+      "en": "Mexico",
+      "ko": "멕시코"
+    },
+    {
+      "code": "MY",
+      "en": "Malaysia",
+      "ko": "말레이시아"
+    },
+    {
+      "code": "MZ",
+      "en": "MZ",
+      "ko": "모잠비크"
+    },
+    {
+      "code": "NA",
+      "en": "NA",
+      "ko": "나미비아"
+    },
+    {
+      "code": "NC",
+      "en": "NC",
+      "ko": "뉴칼레도니아"
+    },
+    {
+      "code": "NE",
+      "en": "NE",
+      "ko": "니제르"
+    },
+    {
+      "code": "NF",
+      "en": "NF",
+      "ko": "노퍽섬"
+    },
+    {
+      "code": "NG",
+      "en": "Nigeria",
+      "ko": "나이지리아"
+    },
+    {
+      "code": "NI",
+      "en": "NI",
+      "ko": "니카라과"
+    },
+    {
+      "code": "NL",
+      "en": "Netherlands",
+      "ko": "네덜란드"
+    },
+    {
+      "code": "NO",
+      "en": "Norway",
+      "ko": "노르웨이"
+    },
+    {
+      "code": "NP",
+      "en": "NP",
+      "ko": "네팔"
+    },
+    {
+      "code": "NR",
+      "en": "NR",
+      "ko": "나우루"
+    },
+    {
+      "code": "NU",
+      "en": "NU",
+      "ko": "니우에"
+    },
+    {
+      "code": "NZ",
+      "en": "New Zealand",
+      "ko": "뉴질랜드"
+    },
+    {
+      "code": "OM",
+      "en": "OM",
+      "ko": "오만"
+    },
+    {
+      "code": "PA",
+      "en": "PA",
+      "ko": "파나마"
+    },
+    {
+      "code": "PE",
+      "en": "Peru",
+      "ko": "페루"
+    },
+    {
+      "code": "PF",
+      "en": "PF",
+      "ko": "프랑스령 폴리네시아"
+    },
+    {
+      "code": "PG",
+      "en": "PG",
+      "ko": "파푸아뉴기니"
+    },
+    {
+      "code": "PH",
+      "en": "Philippines",
+      "ko": "필리핀"
+    },
+    {
+      "code": "PK",
+      "en": "Pakistan",
+      "ko": "파키스탄"
+    },
+    {
+      "code": "PL",
+      "en": "Poland",
+      "ko": "폴란드"
+    },
+    {
+      "code": "PM",
+      "en": "PM",
+      "ko": "생피에르 미클롱"
+    },
+    {
+      "code": "PN",
+      "en": "PN",
+      "ko": "핏케언 제도"
+    },
+    {
+      "code": "PR",
+      "en": "PR",
+      "ko": "푸에르토리코"
+    },
+    {
+      "code": "PS",
+      "en": "PS",
+      "ko": "팔레스타인"
+    },
+    {
+      "code": "PT",
+      "en": "Portugal",
+      "ko": "포르투갈"
+    },
+    {
+      "code": "PW",
+      "en": "PW",
+      "ko": "팔라우"
+    },
+    {
+      "code": "PY",
+      "en": "PY",
+      "ko": "파라과이"
+    },
+    {
+      "code": "QA",
+      "en": "QA",
+      "ko": "카타르"
+    },
+    {
+      "code": "RE",
+      "en": "RE",
+      "ko": "레위니옹"
+    },
+    {
+      "code": "RO",
+      "en": "Romania",
+      "ko": "루마니아"
+    },
+    {
+      "code": "RS",
+      "en": "RS",
+      "ko": "세르비아"
+    },
+    {
+      "code": "RU",
+      "en": "Russia",
+      "ko": "러시아"
+    },
+    {
+      "code": "RW",
+      "en": "RW",
+      "ko": "르완다"
+    },
+    {
+      "code": "SA",
+      "en": "Saudi Arabia",
+      "ko": "사우디아라비아"
+    },
+    {
+      "code": "SB",
+      "en": "SB",
+      "ko": "솔로몬 제도"
+    },
+    {
+      "code": "SC",
+      "en": "SC",
+      "ko": "세이셸"
+    },
+    {
+      "code": "SD",
+      "en": "SD",
+      "ko": "수단"
+    },
+    {
+      "code": "SE",
+      "en": "Sweden",
+      "ko": "스웨덴"
+    },
+    {
+      "code": "SG",
+      "en": "Singapore",
+      "ko": "싱가포르"
+    },
+    {
+      "code": "SH",
+      "en": "SH",
+      "ko": "세인트헬레나"
+    },
+    {
+      "code": "SI",
+      "en": "SI",
+      "ko": "슬로베니아"
+    },
+    {
+      "code": "SJ",
+      "en": "SJ",
+      "ko": "스발바르 얀마옌"
+    },
+    {
+      "code": "SK",
+      "en": "SK",
+      "ko": "슬로바키아"
+    },
+    {
+      "code": "SL",
+      "en": "SL",
+      "ko": "시에라리온"
+    },
+    {
+      "code": "SM",
+      "en": "SM",
+      "ko": "산마리노"
+    },
+    {
+      "code": "SN",
+      "en": "SN",
+      "ko": "세네갈"
+    },
+    {
+      "code": "SO",
+      "en": "SO",
+      "ko": "소말리아"
+    },
+    {
+      "code": "SR",
+      "en": "SR",
+      "ko": "수리남"
+    },
+    {
+      "code": "SS",
+      "en": "SS",
+      "ko": "남수단"
+    },
+    {
+      "code": "ST",
+      "en": "ST",
+      "ko": "상투메 프린시페"
+    },
+    {
+      "code": "SV",
+      "en": "SV",
+      "ko": "엘살바도르"
+    },
+    {
+      "code": "SX",
+      "en": "SX",
+      "ko": "신트마르턴"
+    },
+    {
+      "code": "SY",
+      "en": "SY",
+      "ko": "시리아"
+    },
+    {
+      "code": "SZ",
+      "en": "SZ",
+      "ko": "에스와티니"
+    },
+    {
+      "code": "TC",
+      "en": "TC",
+      "ko": "터크스 케이커스 제도"
+    },
+    {
+      "code": "TD",
+      "en": "TD",
+      "ko": "차드"
+    },
+    {
+      "code": "TF",
+      "en": "TF",
+      "ko": "프랑스령 남방 지역"
+    },
+    {
+      "code": "TG",
+      "en": "TG",
+      "ko": "토고"
+    },
+    {
+      "code": "TH",
+      "en": "Thailand",
+      "ko": "태국"
+    },
+    {
+      "code": "TJ",
+      "en": "TJ",
+      "ko": "타지키스탄"
+    },
+    {
+      "code": "TK",
+      "en": "TK",
+      "ko": "토켈라우"
+    },
+    {
+      "code": "TL",
+      "en": "TL",
+      "ko": "동티모르"
+    },
+    {
+      "code": "TM",
+      "en": "TM",
+      "ko": "투르크메니스탄"
+    },
+    {
+      "code": "TN",
+      "en": "TN",
+      "ko": "튀니지"
+    },
+    {
+      "code": "TO",
+      "en": "TO",
+      "ko": "통가"
+    },
+    {
+      "code": "TR",
+      "en": "Turkey",
+      "ko": "터키"
+    },
+    {
+      "code": "TT",
+      "en": "TT",
+      "ko": "트리니다드 토바고"
+    },
+    {
+      "code": "TV",
+      "en": "TV",
+      "ko": "투발루"
+    },
+    {
+      "code": "TW",
+      "en": "Taiwan",
+      "ko": "대만"
+    },
+    {
+      "code": "TZ",
+      "en": "TZ",
+      "ko": "탄자니아"
+    },
+    {
+      "code": "UA",
+      "en": "UA",
+      "ko": "우크라이나"
+    },
+    {
+      "code": "UG",
+      "en": "UG",
+      "ko": "우간다"
+    },
+    {
+      "code": "UM",
+      "en": "UM",
+      "ko": "미국령 군소 제도"
+    },
+    {
+      "code": "US",
+      "en": "United States",
+      "ko": "미국"
+    },
+    {
+      "code": "UY",
+      "en": "UY",
+      "ko": "우루과이"
+    },
+    {
+      "code": "UZ",
+      "en": "UZ",
+      "ko": "우즈베키스탄"
+    },
+    {
+      "code": "VA",
+      "en": "VA",
+      "ko": "바티칸"
+    },
+    {
+      "code": "VC",
+      "en": "VC",
+      "ko": "세인트빈센트 그레나딘"
+    },
+    {
+      "code": "VE",
+      "en": "VE",
+      "ko": "베네수엘라"
+    },
+    {
+      "code": "VG",
+      "en": "VG",
+      "ko": "영국령 버진아일랜드"
+    },
+    {
+      "code": "VI",
+      "en": "VI",
+      "ko": "미국령 버진아일랜드"
+    },
+    {
+      "code": "VN",
+      "en": "Vietnam",
+      "ko": "베트남"
+    },
+    {
+      "code": "VU",
+      "en": "VU",
+      "ko": "바누아투"
+    },
+    {
+      "code": "WF",
+      "en": "WF",
+      "ko": "왈리스 푸투나"
+    },
+    {
+      "code": "WS",
+      "en": "WS",
+      "ko": "사모아"
+    },
+    {
+      "code": "XK",
+      "en": "XK",
+      "ko": "코소보"
+    },
+    {
+      "code": "YE",
+      "en": "YE",
+      "ko": "예멘"
+    },
+    {
+      "code": "YT",
+      "en": "YT",
+      "ko": "마요트"
+    },
+    {
+      "code": "ZA",
+      "en": "South Africa",
+      "ko": "남아프리카 공화국"
+    },
+    {
+      "code": "ZM",
+      "en": "ZM",
+      "ko": "잠비아"
+    },
+    {
+      "code": "ZW",
+      "en": "ZW",
+      "ko": "짐바브웨"
+    }
+  ],
+  "cities": [
+    {
+      "name": "Abu Dhabi",
+      "ko": "아부다비",
+      "lat": 24.4539,
+      "lon": 54.3773,
+      "country": "AE"
+    },
+    {
+      "name": "Adelaide",
+      "ko": "애들레이드",
+      "lat": -34.9285,
+      "lon": 138.6007,
+      "country": "AU"
+    },
+    {
+      "name": "Albuquerque",
+      "ko": "앨버커키",
+      "lat": 35.0844,
+      "lon": -106.6504,
+      "country": "US"
+    },
+    {
+      "name": "Ankara",
+      "ko": "앙카라",
+      "lat": 39.9334,
+      "lon": 32.8597,
+      "country": "TR"
+    },
+    {
+      "name": "Ansan",
+      "ko": "안산",
+      "lat": 37.3219,
+      "lon": 126.8309,
+      "country": "KR"
+    },
+    {
+      "name": "Arlington",
+      "ko": "알링턴",
+      "lat": 32.7357,
+      "lon": -97.1081,
+      "country": "US"
+    },
+    {
+      "name": "Atlanta",
+      "ko": "애틀랜타",
+      "lat": 33.749,
+      "lon": -84.388,
+      "country": "US"
+    },
+    {
+      "name": "Auckland",
+      "ko": "오클랜드",
+      "lat": -36.8485,
+      "lon": 174.7633,
+      "country": "NZ"
+    },
+    {
+      "name": "Austin",
+      "ko": "오스틴",
+      "lat": 30.2672,
+      "lon": -97.7431,
+      "country": "US"
+    },
+    {
+      "name": "Baltimore",
+      "ko": "볼티모어",
+      "lat": 39.2904,
+      "lon": -76.6122,
+      "country": "US"
+    },
+    {
+      "name": "Bangalore",
+      "ko": "방갈로르",
+      "lat": 12.9716,
+      "lon": 77.5946,
+      "country": "IN"
+    },
+    {
+      "name": "Bangkok",
+      "ko": "방콕",
+      "lat": 13.7563,
+      "lon": 100.5018,
+      "country": "TH"
+    },
+    {
+      "name": "Barcelona",
+      "ko": "바르셀로나",
+      "lat": 41.3851,
+      "lon": 2.1734,
+      "country": "ES"
+    },
+    {
+      "name": "Beijing",
+      "ko": "베이징",
+      "lat": 39.9042,
+      "lon": 116.4074,
+      "country": "CN"
+    },
+    {
+      "name": "Berlin",
+      "ko": "베를린",
+      "lat": 52.52,
+      "lon": 13.405,
+      "country": "DE"
+    },
+    {
+      "name": "Birmingham",
+      "ko": "버밍엄",
+      "lat": 52.4862,
+      "lon": -1.8904,
+      "country": "GB"
+    },
+    {
+      "name": "Bogotá",
+      "ko": "보고타",
+      "lat": 4.711,
+      "lon": -74.0721,
+      "country": "CO"
+    },
+    {
+      "name": "Boston",
+      "ko": "보스턴",
+      "lat": 42.3601,
+      "lon": -71.0589,
+      "country": "US"
+    },
+    {
+      "name": "Brisbane",
+      "ko": "브리즈번",
+      "lat": -27.4698,
+      "lon": 153.0251,
+      "country": "AU"
+    },
+    {
+      "name": "Bristol",
+      "ko": "브리스톨",
+      "lat": 51.4545,
+      "lon": -2.5879,
+      "country": "GB"
+    },
+    {
+      "name": "Bucheon",
+      "ko": "부천",
+      "lat": 37.4989,
+      "lon": 126.7831,
+      "country": "KR"
+    },
+    {
+      "name": "Buenos Aires",
+      "ko": "부에노스아이레스",
+      "lat": -34.6037,
+      "lon": -58.3816,
+      "country": "AR"
+    },
+    {
+      "name": "Busan",
+      "ko": "부산",
+      "lat": 35.1796,
+      "lon": 129.0756,
+      "country": "KR"
+    },
+    {
+      "name": "Cairo",
+      "ko": "카이로",
+      "lat": 30.0444,
+      "lon": 31.2357,
+      "country": "EG"
+    },
+    {
+      "name": "Calgary",
+      "ko": "캘거리",
+      "lat": 51.0447,
+      "lon": -114.0719,
+      "country": "CA"
+    },
+    {
+      "name": "Cape Town",
+      "ko": "케이프타운",
+      "lat": -33.9249,
+      "lon": 18.4241,
+      "country": "ZA"
+    },
+    {
+      "name": "Changwon",
+      "ko": "창원",
+      "lat": 35.2284,
+      "lon": 128.6811,
+      "country": "KR"
+    },
+    {
+      "name": "Chengdu",
+      "ko": "청두",
+      "lat": 30.5728,
+      "lon": 104.0668,
+      "country": "CN"
+    },
+    {
+      "name": "Chennai",
+      "ko": "첸나이",
+      "lat": 13.0827,
+      "lon": 80.2707,
+      "country": "IN"
+    },
+    {
+      "name": "Cheonan",
+      "ko": "천안",
+      "lat": 36.8065,
+      "lon": 127.1522,
+      "country": "KR"
+    },
+    {
+      "name": "Cheongju",
+      "ko": "청주",
+      "lat": 36.6424,
+      "lon": 127.489,
+      "country": "KR"
+    },
+    {
+      "name": "Chicago",
+      "ko": "시카고",
+      "lat": 41.8781,
+      "lon": -87.6298,
+      "country": "US"
+    },
+    {
+      "name": "Chongqing",
+      "ko": "충칭",
+      "lat": 29.4316,
+      "lon": 106.9123,
+      "country": "CN"
+    },
+    {
+      "name": "Cologne",
+      "ko": "쾰른",
+      "lat": 50.9375,
+      "lon": 6.9603,
+      "country": "DE"
+    },
+    {
+      "name": "Colorado Springs",
+      "ko": "콜로라도스프링스",
+      "lat": 38.8339,
+      "lon": -104.8214,
+      "country": "US"
+    },
+    {
+      "name": "Columbus",
+      "ko": "콜럼버스",
+      "lat": 39.9612,
+      "lon": -82.9988,
+      "country": "US"
+    },
+    {
+      "name": "Daegu",
+      "ko": "대구",
+      "lat": 35.8714,
+      "lon": 128.6014,
+      "country": "KR"
+    },
+    {
+      "name": "Daejeon",
+      "ko": "대전",
+      "lat": 36.3504,
+      "lon": 127.3845,
+      "country": "KR"
+    },
+    {
+      "name": "Dallas",
+      "ko": "댈러스",
+      "lat": 32.7767,
+      "lon": -96.797,
+      "country": "US"
+    },
+    {
+      "name": "Delhi",
+      "ko": "델리",
+      "lat": 28.7041,
+      "lon": 77.1025,
+      "country": "IN"
+    },
+    {
+      "name": "Denver",
+      "ko": "덴버",
+      "lat": 39.7392,
+      "lon": -104.9903,
+      "country": "US"
+    },
+    {
+      "name": "Detroit",
+      "ko": "디트로이트",
+      "lat": 42.3314,
+      "lon": -83.0458,
+      "country": "US"
+    },
+    {
+      "name": "Dhaka",
+      "ko": "다카",
+      "lat": 23.8103,
+      "lon": 90.4125,
+      "country": "BD"
+    },
+    {
+      "name": "Dongguan",
+      "ko": "둥관",
+      "lat": 23.0205,
+      "lon": 113.7518,
+      "country": "CN"
+    },
+    {
+      "name": "Dubai",
+      "ko": "두바이",
+      "lat": 25.2048,
+      "lon": 55.2708,
+      "country": "AE"
+    },
+    {
+      "name": "Edinburgh",
+      "ko": "에든버러",
+      "lat": 55.9533,
+      "lon": -3.1883,
+      "country": "GB"
+    },
+    {
+      "name": "Florence",
+      "ko": "피렌체",
+      "lat": 43.7696,
+      "lon": 11.2558,
+      "country": "IT"
+    },
+    {
+      "name": "Frankfurt",
+      "ko": "프랑크푸르트",
+      "lat": 50.1109,
+      "lon": 8.6821,
+      "country": "DE"
+    },
+    {
+      "name": "Fresno",
+      "ko": "프레즈노",
+      "lat": 36.7378,
+      "lon": -119.7871,
+      "country": "US"
+    },
+    {
+      "name": "Fukuoka",
+      "ko": "후쿠오카",
+      "lat": 33.5904,
+      "lon": 130.4017,
+      "country": "JP"
+    },
+    {
+      "name": "Gimhae",
+      "ko": "김해",
+      "lat": 35.2285,
+      "lon": 128.8809,
+      "country": "KR"
+    },
+    {
+      "name": "Glasgow",
+      "ko": "글래스고",
+      "lat": 55.8642,
+      "lon": -4.2518,
+      "country": "GB"
+    },
+    {
+      "name": "Goyang",
+      "ko": "고양",
+      "lat": 37.6564,
+      "lon": 126.835,
+      "country": "KR"
+    },
+    {
+      "name": "Guadalajara",
+      "ko": "과달라하라",
+      "lat": 20.6597,
+      "lon": -103.3496,
+      "country": "MX"
+    },
+    {
+      "name": "Guangzhou",
+      "ko": "광저우",
+      "lat": 23.1291,
+      "lon": 113.2644,
+      "country": "CN"
+    },
+    {
+      "name": "Gwangju",
+      "ko": "광주",
+      "lat": 35.1595,
+      "lon": 126.8526,
+      "country": "KR"
+    },
+    {
+      "name": "Hamburg",
+      "ko": "함부르크",
+      "lat": 53.5511,
+      "lon": 9.9937,
+      "country": "DE"
+    },
+    {
+      "name": "Hangzhou",
+      "ko": "항저우",
+      "lat": 30.2741,
+      "lon": 120.1551,
+      "country": "CN"
+    },
+    {
+      "name": "Hanoi",
+      "ko": "하노이",
+      "lat": 21.0285,
+      "lon": 105.8542,
+      "country": "VN"
+    },
+    {
+      "name": "Hiroshima",
+      "ko": "히로시마",
+      "lat": 34.3853,
+      "lon": 132.4553,
+      "country": "JP"
+    },
+    {
+      "name": "Ho Chi Minh City",
+      "ko": "호치민",
+      "lat": 10.8231,
+      "lon": 106.6297,
+      "country": "VN"
+    },
+    {
+      "name": "Hong Kong",
+      "ko": "홍콩",
+      "lat": 22.3193,
+      "lon": 114.1694,
+      "country": "HK"
+    },
+    {
+      "name": "Houston",
+      "ko": "휴스턴",
+      "lat": 29.7604,
+      "lon": -95.3698,
+      "country": "US"
+    },
+    {
+      "name": "Hyderabad",
+      "ko": "하이데라바드",
+      "lat": 17.385,
+      "lon": 78.4867,
+      "country": "IN"
+    },
+    {
+      "name": "Incheon",
+      "ko": "인천",
+      "lat": 37.4563,
+      "lon": 126.7052,
+      "country": "KR"
+    },
+    {
+      "name": "Indianapolis",
+      "ko": "인디애나폴리스",
+      "lat": 39.7684,
+      "lon": -86.1581,
+      "country": "US"
+    },
+    {
+      "name": "Istanbul",
+      "ko": "이스탄불",
+      "lat": 41.0082,
+      "lon": 28.9784,
+      "country": "TR"
+    },
+    {
+      "name": "Jacksonville",
+      "ko": "잭슨빌",
+      "lat": 30.3322,
+      "lon": -81.6557,
+      "country": "US"
+    },
+    {
+      "name": "Jakarta",
+      "ko": "자카르타",
+      "lat": -6.2088,
+      "lon": 106.8456,
+      "country": "ID"
+    },
+    {
+      "name": "Jeju",
+      "ko": "제주",
+      "lat": 33.4996,
+      "lon": 126.5312,
+      "country": "KR"
+    },
+    {
+      "name": "Jeonju",
+      "ko": "전주",
+      "lat": 35.8242,
+      "lon": 127.1479,
+      "country": "KR"
+    },
+    {
+      "name": "Johannesburg",
+      "ko": "요하네스버그",
+      "lat": -26.2041,
+      "lon": 28.0473,
+      "country": "ZA"
+    },
+    {
+      "name": "Kansas City",
+      "ko": "캔자스시티",
+      "lat": 39.0997,
+      "lon": -94.5786,
+      "country": "US"
+    },
+    {
+      "name": "Karachi",
+      "ko": "카라치",
+      "lat": 24.8607,
+      "lon": 67.0011,
+      "country": "PK"
+    },
+    {
+      "name": "Kawasaki",
+      "ko": "가와사키",
+      "lat": 35.5307,
+      "lon": 139.7028,
+      "country": "JP"
+    },
+    {
+      "name": "Kobe",
+      "ko": "고베",
+      "lat": 34.6901,
+      "lon": 135.1955,
+      "country": "JP"
+    },
+    {
+      "name": "Kolkata",
+      "ko": "콜카타",
+      "lat": 22.5726,
+      "lon": 88.3639,
+      "country": "IN"
+    },
+    {
+      "name": "Kuala Lumpur",
+      "ko": "쿠알라룸푸르",
+      "lat": 3.139,
+      "lon": 101.6869,
+      "country": "MY"
+    },
+    {
+      "name": "Kyoto",
+      "ko": "교토",
+      "lat": 35.0116,
+      "lon": 135.7681,
+      "country": "JP"
+    },
+    {
+      "name": "Lagos",
+      "ko": "라고스",
+      "lat": 6.5244,
+      "lon": 3.3792,
+      "country": "NG"
+    },
+    {
+      "name": "Lahore",
+      "ko": "라호르",
+      "lat": 31.5497,
+      "lon": 74.3436,
+      "country": "PK"
+    },
+    {
+      "name": "Las Vegas",
+      "ko": "라스베이거스",
+      "lat": 36.1699,
+      "lon": -115.1398,
+      "country": "US"
+    },
+    {
+      "name": "Leeds",
+      "ko": "리즈",
+      "lat": 53.8008,
+      "lon": -1.5491,
+      "country": "GB"
+    },
+    {
+      "name": "Lima",
+      "ko": "리마",
+      "lat": -12.0464,
+      "lon": -77.0428,
+      "country": "PE"
+    },
+    {
+      "name": "Liverpool",
+      "ko": "리버풀",
+      "lat": 53.4084,
+      "lon": -2.9916,
+      "country": "GB"
+    },
+    {
+      "name": "London",
+      "ko": "런던",
+      "lat": 51.5074,
+      "lon": -0.1278,
+      "country": "GB"
+    },
+    {
+      "name": "Long Beach",
+      "ko": "롱비치",
+      "lat": 33.7701,
+      "lon": -118.1937,
+      "country": "US"
+    },
+    {
+      "name": "Los Angeles",
+      "ko": "로스앤젤레스",
+      "lat": 34.0522,
+      "lon": -118.2437,
+      "country": "US"
+    },
+    {
+      "name": "Lyon",
+      "ko": "리옹",
+      "lat": 45.764,
+      "lon": 4.8357,
+      "country": "FR"
+    },
+    {
+      "name": "Madrid",
+      "ko": "마드리드",
+      "lat": 40.4168,
+      "lon": -3.7038,
+      "country": "ES"
+    },
+    {
+      "name": "Manchester",
+      "ko": "맨체스터",
+      "lat": 53.4808,
+      "lon": -2.2426,
+      "country": "GB"
+    },
+    {
+      "name": "Manila",
+      "ko": "마닐라",
+      "lat": 14.5995,
+      "lon": 120.9842,
+      "country": "PH"
+    },
+    {
+      "name": "Marseille",
+      "ko": "마르세유",
+      "lat": 43.2965,
+      "lon": 5.3698,
+      "country": "FR"
+    },
+    {
+      "name": "Melbourne",
+      "ko": "멜버른",
+      "lat": -37.8136,
+      "lon": 144.9631,
+      "country": "AU"
+    },
+    {
+      "name": "Memphis",
+      "ko": "멤피스",
+      "lat": 35.1495,
+      "lon": -90.049,
+      "country": "US"
+    },
+    {
+      "name": "Mesa",
+      "ko": "메사",
+      "lat": 33.4152,
+      "lon": -111.8315,
+      "country": "US"
+    },
+    {
+      "name": "Mexico City",
+      "ko": "멕시코시티",
+      "lat": 19.4326,
+      "lon": -99.1332,
+      "country": "MX"
+    },
+    {
+      "name": "Miami",
+      "ko": "마이애미",
+      "lat": 25.7617,
+      "lon": -80.1918,
+      "country": "US"
+    },
+    {
+      "name": "Milan",
+      "ko": "밀라노",
+      "lat": 45.4642,
+      "lon": 9.19,
+      "country": "IT"
+    },
+    {
+      "name": "Milwaukee",
+      "ko": "밀워키",
+      "lat": 43.0389,
+      "lon": -87.9065,
+      "country": "US"
+    },
+    {
+      "name": "Minneapolis",
+      "ko": "미니애폴리스",
+      "lat": 44.9778,
+      "lon": -93.265,
+      "country": "US"
+    },
+    {
+      "name": "Montreal",
+      "ko": "몬트리올",
+      "lat": 45.5017,
+      "lon": -73.5673,
+      "country": "CA"
+    },
+    {
+      "name": "Moscow",
+      "ko": "모스크바",
+      "lat": 55.7558,
+      "lon": 37.6173,
+      "country": "RU"
+    },
+    {
+      "name": "Mumbai",
+      "ko": "뭄바이",
+      "lat": 19.076,
+      "lon": 72.8777,
+      "country": "IN"
+    },
+    {
+      "name": "Munich",
+      "ko": "뮌헨",
+      "lat": 48.1351,
+      "lon": 11.582,
+      "country": "DE"
+    },
+    {
+      "name": "Nagoya",
+      "ko": "나고야",
+      "lat": 35.1815,
+      "lon": 136.9066,
+      "country": "JP"
+    },
+    {
+      "name": "Nairobi",
+      "ko": "나이로비",
+      "lat": -1.2864,
+      "lon": 36.8172,
+      "country": "KE"
+    },
+    {
+      "name": "Nanjing",
+      "ko": "난징",
+      "lat": 32.0603,
+      "lon": 118.7969,
+      "country": "CN"
+    },
+    {
+      "name": "Naples",
+      "ko": "나폴리",
+      "lat": 40.8518,
+      "lon": 14.2681,
+      "country": "IT"
+    },
+    {
+      "name": "Nashville",
+      "ko": "내슈빌",
+      "lat": 36.1627,
+      "lon": -86.7816,
+      "country": "US"
+    },
+    {
+      "name": "New Orleans",
+      "ko": "뉴올리언스",
+      "lat": 29.9511,
+      "lon": -90.0715,
+      "country": "US"
+    },
+    {
+      "name": "New York",
+      "ko": "뉴욕",
+      "lat": 40.7128,
+      "lon": -74.006,
+      "country": "US"
+    },
+    {
+      "name": "Newcastle",
+      "ko": "뉴캐슬",
+      "lat": 54.9783,
+      "lon": -1.6178,
+      "country": "GB"
+    },
+    {
+      "name": "Nice",
+      "ko": "니스",
+      "lat": 43.7102,
+      "lon": 7.262,
+      "country": "FR"
+    },
+    {
+      "name": "Oakland",
+      "ko": "오클랜드",
+      "lat": 37.8044,
+      "lon": -122.2712,
+      "country": "US"
+    },
+    {
+      "name": "Omaha",
+      "ko": "오마하",
+      "lat": 41.2565,
+      "lon": -95.9345,
+      "country": "US"
+    },
+    {
+      "name": "Osaka",
+      "ko": "오사카",
+      "lat": 34.6937,
+      "lon": 135.5023,
+      "country": "JP"
+    },
+    {
+      "name": "Ottawa",
+      "ko": "오타와",
+      "lat": 45.4215,
+      "lon": -75.6972,
+      "country": "CA"
+    },
+    {
+      "name": "Paris",
+      "ko": "파리",
+      "lat": 48.8566,
+      "lon": 2.3522,
+      "country": "FR"
+    },
+    {
+      "name": "Perth",
+      "ko": "퍼스",
+      "lat": -31.9505,
+      "lon": 115.8605,
+      "country": "AU"
+    },
+    {
+      "name": "Philadelphia",
+      "ko": "필라델피아",
+      "lat": 39.9526,
+      "lon": -75.1652,
+      "country": "US"
+    },
+    {
+      "name": "Phoenix",
+      "ko": "피닉스",
+      "lat": 33.4484,
+      "lon": -112.074,
+      "country": "US"
+    },
+    {
+      "name": "Pohang",
+      "ko": "포항",
+      "lat": 36.019,
+      "lon": 129.3435,
+      "country": "KR"
+    },
+    {
+      "name": "Portland",
+      "ko": "포틀랜드",
+      "lat": 45.5152,
+      "lon": -122.6784,
+      "country": "US"
+    },
+    {
+      "name": "Raleigh",
+      "ko": "롤리",
+      "lat": 35.7796,
+      "lon": -78.6382,
+      "country": "US"
+    },
+    {
+      "name": "Rio de Janeiro",
+      "ko": "리우데자네이루",
+      "lat": -22.9068,
+      "lon": -43.1729,
+      "country": "BR"
+    },
+    {
+      "name": "Riyadh",
+      "ko": "리야드",
+      "lat": 24.7136,
+      "lon": 46.6753,
+      "country": "SA"
+    },
+    {
+      "name": "Rome",
+      "ko": "로마",
+      "lat": 41.9028,
+      "lon": 12.4964,
+      "country": "IT"
+    },
+    {
+      "name": "Sacramento",
+      "ko": "새크라멘토",
+      "lat": 38.5816,
+      "lon": -121.4944,
+      "country": "US"
+    },
+    {
+      "name": "Saint Petersburg",
+      "ko": "상트페테르부르크",
+      "lat": 59.9311,
+      "lon": 30.3609,
+      "country": "RU"
+    },
+    {
+      "name": "San Antonio",
+      "ko": "샌안토니오",
+      "lat": 29.4241,
+      "lon": -98.4936,
+      "country": "US"
+    },
+    {
+      "name": "San Diego",
+      "ko": "샌디에이고",
+      "lat": 32.7157,
+      "lon": -117.1611,
+      "country": "US"
+    },
+    {
+      "name": "San Francisco",
+      "ko": "샌프란시스코",
+      "lat": 37.7749,
+      "lon": -122.4194,
+      "country": "US"
+    },
+    {
+      "name": "San Jose",
+      "ko": "산호세",
+      "lat": 37.3382,
+      "lon": -121.8863,
+      "country": "US"
+    },
+    {
+      "name": "Santiago",
+      "ko": "산티아고",
+      "lat": -33.4489,
+      "lon": -70.6693,
+      "country": "CL"
+    },
+    {
+      "name": "Sapporo",
+      "ko": "삿포로",
+      "lat": 43.0642,
+      "lon": 141.3469,
+      "country": "JP"
+    },
+    {
+      "name": "Seattle",
+      "ko": "시애틀",
+      "lat": 47.6062,
+      "lon": -122.3321,
+      "country": "US"
+    },
+    {
+      "name": "Seongnam",
+      "ko": "성남",
+      "lat": 37.4199,
+      "lon": 127.1267,
+      "country": "KR"
+    },
+    {
+      "name": "Seoul",
+      "ko": "서울",
+      "lat": 37.5665,
+      "lon": 126.978,
+      "country": "KR"
+    },
+    {
+      "name": "Seville",
+      "ko": "세비야",
+      "lat": 37.3891,
+      "lon": -5.9845,
+      "country": "ES"
+    },
+    {
+      "name": "Shanghai",
+      "ko": "상하이",
+      "lat": 31.2304,
+      "lon": 121.4737,
+      "country": "CN"
+    },
+    {
+      "name": "Sheffield",
+      "ko": "셰필드",
+      "lat": 53.3811,
+      "lon": -1.4701,
+      "country": "GB"
+    },
+    {
+      "name": "Shenzhen",
+      "ko": "선전",
+      "lat": 22.5431,
+      "lon": 114.0579,
+      "country": "CN"
+    },
+    {
+      "name": "Singapore",
+      "ko": "싱가포르",
+      "lat": 1.3521,
+      "lon": 103.8198,
+      "country": "SG"
+    },
+    {
+      "name": "Suwon",
+      "ko": "수원",
+      "lat": 37.2636,
+      "lon": 127.0286,
+      "country": "KR"
+    },
+    {
+      "name": "Sydney",
+      "ko": "시드니",
+      "lat": -33.8688,
+      "lon": 151.2093,
+      "country": "AU"
+    },
+    {
+      "name": "São Paulo",
+      "ko": "상파울루",
+      "lat": -23.5505,
+      "lon": -46.6333,
+      "country": "BR"
+    },
+    {
+      "name": "Taipei",
+      "ko": "타이베이",
+      "lat": 25.033,
+      "lon": 121.5654,
+      "country": "TW"
+    },
+    {
+      "name": "Tampa",
+      "ko": "탬파",
+      "lat": 27.9506,
+      "lon": -82.4572,
+      "country": "US"
+    },
+    {
+      "name": "Tel Aviv",
+      "ko": "텔아비브",
+      "lat": 32.0853,
+      "lon": 34.7818,
+      "country": "IL"
+    },
+    {
+      "name": "Tianjin",
+      "ko": "톈진",
+      "lat": 39.3434,
+      "lon": 117.3616,
+      "country": "CN"
+    },
+    {
+      "name": "Tokyo",
+      "ko": "도쿄",
+      "lat": 35.6762,
+      "lon": 139.6503,
+      "country": "JP"
+    },
+    {
+      "name": "Toronto",
+      "ko": "토론토",
+      "lat": 43.6532,
+      "lon": -79.3832,
+      "country": "CA"
+    },
+    {
+      "name": "Toulouse",
+      "ko": "툴루즈",
+      "lat": 43.6047,
+      "lon": 1.4442,
+      "country": "FR"
+    },
+    {
+      "name": "Tucson",
+      "ko": "투손",
+      "lat": 32.2226,
+      "lon": -110.9747,
+      "country": "US"
+    },
+    {
+      "name": "Tulsa",
+      "ko": "털사",
+      "lat": 36.154,
+      "lon": -95.9928,
+      "country": "US"
+    },
+    {
+      "name": "Turin",
+      "ko": "토리노",
+      "lat": 45.0703,
+      "lon": 7.6869,
+      "country": "IT"
+    },
+    {
+      "name": "Ulsan",
+      "ko": "울산",
+      "lat": 35.5384,
+      "lon": 129.3114,
+      "country": "KR"
+    },
+    {
+      "name": "Valencia",
+      "ko": "발렌시아",
+      "lat": 39.4699,
+      "lon": -0.3763,
+      "country": "ES"
+    },
+    {
+      "name": "Vancouver",
+      "ko": "밴쿠버",
+      "lat": 49.2827,
+      "lon": -123.1207,
+      "country": "CA"
+    },
+    {
+      "name": "Virginia Beach",
+      "ko": "버지니아비치",
+      "lat": 36.8529,
+      "lon": -75.978,
+      "country": "US"
+    },
+    {
+      "name": "Washington",
+      "ko": "워싱턴",
+      "lat": 38.9072,
+      "lon": -77.0369,
+      "country": "US"
+    },
+    {
+      "name": "Wellington",
+      "ko": "웰링턴",
+      "lat": -41.2865,
+      "lon": 174.7762,
+      "country": "NZ"
+    },
+    {
+      "name": "Wuhan",
+      "ko": "우한",
+      "lat": 30.5928,
+      "lon": 114.3055,
+      "country": "CN"
+    },
+    {
+      "name": "Xi'an",
+      "ko": "시안",
+      "lat": 34.3416,
+      "lon": 108.9398,
+      "country": "CN"
+    },
+    {
+      "name": "Yokohama",
+      "ko": "요코하마",
+      "lat": 35.4437,
+      "lon": 139.638,
+      "country": "JP"
+    },
+    {
+      "name": "Yongin",
+      "ko": "용인",
+      "lat": 37.241,
+      "lon": 127.1776,
+      "country": "KR"
+    },
+    {
+      "name": "Zaragoza",
+      "ko": "사라고사",
+      "lat": 41.6488,
+      "lon": -0.8891,
+      "country": "ES"
+    }
+  ]
+}

@@ -1,0 +1,844 @@
+{
+  "landmarks": [
+    {
+      "name": "Acropolis",
+      "ko": "아크로폴리스",
+      "lat": 37.9715,
+      "lon": 23.7266,
+      "country": "GR"
+    },
+    {
+      "name": "Alcatraz",
+      "ko": "알카트라즈",
+      "lat": 37.8267,
+      "lon": -122.423,
+      "country": "US"
+    },
+    {
+      "name": "Alhambra",
+      "ko": "알함브라",
+      "lat": 37.176,
+      "lon": -3.5881,
+      "country": "ES"
+    },
+    {
+      "name": "Angkor Wat",
+      "ko": "앙코르 와트",
+      "lat": 13.4125,
+      "lon": 103.867,
+      "country": "KH"
+    },
+    {
+      "name": "Anne Frank House",
+      "ko": "안네 프랑크의 집",
+      "lat": 52.3752,
+      "lon": 4.884,
+      "country": "NL"
+    },
+    {
+      "name": "Arc de Triomphe",
+      "ko": "개선문",
+      "lat": 48.8738,
+      "lon": 2.295,
+      "country": "FR"
+    },
+    {
+      "name": "Berlin Wall",
+      "ko": "베를린 장벽",
+      "lat": 52.5059,
+      "lon": 13.3904,
+      "country": "DE"
+    },
+    {
+      "name": "Big Ben",
+      "ko": "빅벤",
+      "lat": 51.5007,
+      "lon": -0.1246,
+      "country": "GB"
+    },
+    {
+      "name": "Brandenburg Gate",
+      "ko": "브란덴부르크 문",
+      "lat": 52.5163,
+      "lon": 13.3777,
+      "country": "DE"
+    },
+    {
+      "name": "British Museum",
+      "ko": "대영박물관",
+      "lat": 51.5194,
+      "lon": -0.127,
+      "country": "GB"
+    },
+    {
+      "name": "Brooklyn Bridge",
+      "ko": "브루클린 다리",
+      "lat": 40.7061,
+      "lon": -73.9969,
+      "country": "US"
+    },
+    {
+      "name": "Buckingham Palace",
+      "ko": "버킹엄 궁전",
+      "lat": 51.5014,
+      "lon": -0.1419,
+      "country": "GB"
+    },
+    {
+      "name": "Bukchon Hanok Village",
+      "ko": "북촌 한옥마을",
+      "lat": 37.5826,
+      "lon": 126.9841,
+      "country": "KR"
+    },
+    {
+      "name": "Bulguksa Temple",
+      "ko": "불국사",
+      "lat": 35.7902,
+      "lon": 129.332,
+      "country": "KR"
+    },
+    {
+      "name": "Bund Shanghai",
+      "ko": "와이탄",
+      "lat": 31.2416,
+      "lon": 121.4903,
+      "country": "CN"
+    },
+    {
+      "name": "Burj Al Arab",
+      "ko": "부르즈 알 아랍",
+      "lat": 25.1413,
+      "lon": 55.1853,
+      "country": "AE"
+    },
+    {
+      "name": "Burj Khalifa",
+      "ko": "부르즈 칼리파",
+      "lat": 25.1972,
+      "lon": 55.2744,
+      "country": "AE"
+    },
+    {
+      "name": "CN Tower",
+      "ko": "CN 타워",
+      "lat": 43.6426,
+      "lon": -79.3871,
+      "country": "CA"
+    },
+    {
+      "name": "Capitol Building",
+      "ko": "국회의사당",
+      "lat": 38.8899,
+      "lon": -77.0091,
+      "country": "US"
+    },
+    {
+      "name": "Central Park",
+      "ko": "센트럴 파크",
+      "lat": 40.7829,
+      "lon": -73.9654,
+      "country": "US"
+    },
+    {
+      "name": "Changdeokgung",
+      "ko": "창덕궁",
+      "lat": 37.5793,
+      "lon": 126.991,
+      "country": "KR"
+    },
+    {
+      "name": "Charles Bridge",
+      "ko": "카를교",
+      "lat": 50.0865,
+      "lon": 14.4113,
+      "country": "CZ"
+    },
+    {
+      "name": "Christ the Redeemer",
+      "ko": "리우데자네이루 예수상",
+      "lat": -22.9519,
+      "lon": -43.2105,
+      "country": "BR"
+    },
+    {
+      "name": "Cologne Cathedral",
+      "ko": "쾰른 대성당",
+      "lat": 50.9413,
+      "lon": 6.9583,
+      "country": "DE"
+    },
+    {
+      "name": "Colosseum",
+      "ko": "콜로세움",
+      "lat": 41.8902,
+      "lon": 12.4922,
+      "country": "IT"
+    },
+    {
+      "name": "DMZ",
+      "ko": "비무장지대",
+      "lat": 37.9579,
+      "lon": 126.6811,
+      "country": "KR"
+    },
+    {
+      "name": "Disneyland",
+      "ko": "디즈니랜드",
+      "lat": 33.8121,
+      "lon": -117.919,
+      "country": "US"
+    },
+    {
+      "name": "Duomo di Milano",
+      "ko": "밀라노 대성당",
+      "lat": 45.4642,
+      "lon": 9.19,
+      "country": "IT"
+    },
+    {
+      "name": "Edinburgh Castle",
+      "ko": "에든버러 성",
+      "lat": 55.9486,
+      "lon": -3.1999,
+      "country": "GB"
+    },
+    {
+      "name": "Eiffel Tower",
+      "ko": "에펠탑",
+      "lat": 48.8584,
+      "lon": 2.2945,
+      "country": "FR"
+    },
+    {
+      "name": "Empire State Building",
+      "ko": "엠파이어 스테이트 빌딩",
+      "lat": 40.7484,
+      "lon": -73.9857,
+      "country": "US"
+    },
+    {
+      "name": "Florence Cathedral",
+      "ko": "피렌체 대성당",
+      "lat": 43.7731,
+      "lon": 11.256,
+      "country": "IT"
+    },
+    {
+      "name": "Forbidden City",
+      "ko": "자금성",
+      "lat": 39.9163,
+      "lon": 116.3972,
+      "country": "CN"
+    },
+    {
+      "name": "Fushimi Inari Shrine",
+      "ko": "후시미 이나리 신사",
+      "lat": 34.9671,
+      "lon": 135.7727,
+      "country": "JP"
+    },
+    {
+      "name": "Gardens by the Bay",
+      "ko": "가든스 바이 더 베이",
+      "lat": 1.2816,
+      "lon": 103.8636,
+      "country": "SG"
+    },
+    {
+      "name": "Gateway of India",
+      "ko": "인도의 문",
+      "lat": 18.922,
+      "lon": 72.8347,
+      "country": "IN"
+    },
+    {
+      "name": "Golden Gate Bridge",
+      "ko": "금문교",
+      "lat": 37.8199,
+      "lon": -122.4783,
+      "country": "US"
+    },
+    {
+      "name": "Grand Canyon",
+      "ko": "그랜드 캐년",
+      "lat": 36.107,
+      "lon": -112.113,
+      "country": "US"
+    },
+    {
+      "name": "Grand Palace Bangkok",
+      "ko": "왕궁",
+      "lat": 13.75,
+      "lon": 100.4913,
+      "country": "TH"
+    },
+    {
+      "name": "Great Barrier Reef",
+      "ko": "그레이트 배리어 리프",
+      "lat": -18.2871,
+      "lon": 147.6992,
+      "country": "AU"
+    },
+    {
+      "name": "Great Wall of China",
+      "ko": "만리장성",
+      "lat": 40.4319,
+      "lon": 116.5704,
+      "country": "CN"
+    },
+    {
+      "name": "Gyeongbokgung",
+      "ko": "경복궁",
+      "lat": 37.5788,
+      "lon": 126.977,
+      "country": "KR"
+    },
+    {
+      "name": "Haeundae Beach",
+      "ko": "해운대 해수욕장",
+      "lat": 35.1587,
+      "lon": 129.1603,
+      "country": "KR"
+    },
+    {
+      "name": "Hermitage Museum",
+      "ko": "에르미타시 박물관",
+      "lat": 59.9399,
+      "lon": 30.3146,
+      "country": "RU"
+    },
+    {
+      "name": "Hiroshima Peace Memorial",
+      "ko": "히로시마 평화기념관",
+      "lat": 34.3955,
+      "lon": 132.4536,
+      "country": "JP"
+    },
+    {
+      "name": "Hollywood Sign",
+      "ko": "할리우드 사인",
+      "lat": 34.1341,
+      "lon": -118.3215,
+      "country": "US"
+    },
+    {
+      "name": "Iguazu Falls",
+      "ko": "이과수 폭포",
+      "lat": -25.6953,
+      "lon": -54.4367,
+      "country": "AR"
+    },
+    {
+      "name": "India Gate",
+      "ko": "인디아 게이트",
+      "lat": 28.6129,
+      "lon": 77.2295,
+      "country": "IN"
+    },
+    {
+      "name": "Jeju Hallasan",
+      "ko": "한라산",
+      "lat": 33.3617,
+      "lon": 126.5292,
+      "country": "KR"
+    },
+    {
+      "name": "Kinkaku-ji",
+      "ko": "금각사",
+      "lat": 35.0394,
+      "lon": 135.7292,
+      "country": "JP"
+    },
+    {
+      "name": "Kremlin",
+      "ko": "크렘린",
+      "lat": 55.752,
+      "lon": 37.6175,
+      "country": "RU"
+    },
+    {
+      "name": "Leaning Tower of Pisa",
+      "ko": "피사의 사탑",
+      "lat": 43.723,
+      "lon": 10.3966,
+      "country": "IT"
+    },
+    {
+      "name": "Lincoln Memorial",
+      "ko": "링컨 기념관",
+      "lat": 38.8893,
+      "lon": -77.0502,
+      "country": "US"
+    },
+    {
+      "name": "London Eye",
+      "ko": "런던 아이",
+      "lat": 51.5033,
+      "lon": -0.1196,
+      "country": "GB"
+    },
+    {
+      "name": "Lotte World Tower",
+      "ko": "롯데월드타워",
+      "lat": 37.5125,
+      "lon": 127.1025,
+      "country": "KR"
+    },
+    {
+      "name": "Louvre Museum",
+      "ko": "루브르 박물관",
+      "lat": 48.8606,
+      "lon": 2.3376,
+      "country": "FR"
+    },
+    {
+      "name": "Machu Picchu",
+      "ko": "마추픽추",
+      "lat": -13.1631,
+      "lon": -72.545,
+      "country": "PE"
+    },
+    {
+      "name": "Marina Bay Sands",
+      "ko": "마리나 베이 샌즈",
+      "lat": 1.2834,
+      "lon": 103.8607,
+      "country": "SG"
+    },
+    {
+      "name": "Metropolitan Museum",
+      "ko": "메트로폴리탄 미술관",
+      "lat": 40.7794,
+      "lon": -73.9632,
+      "country": "US"
+    },
+    {
+      "name": "Mont Saint-Michel",
+      "ko": "몽생미셸",
+      "lat": 48.6361,
+      "lon": -1.5115,
+      "country": "FR"
+    },
+    {
+      "name": "Mount Fuji",
+      "ko": "후지산",
+      "lat": 35.3606,
+      "lon": 138.7278,
+      "country": "JP"
+    },
+    {
+      "name": "Mount Rushmore",
+      "ko": "러시모어 산",
+      "lat": 43.8791,
+      "lon": -103.4591,
+      "country": "US"
+    },
+    {
+      "name": "N Seoul Tower",
+      "ko": "N서울타워",
+      "lat": 37.5512,
+      "lon": 126.9882,
+      "country": "KR"
+    },
+    {
+      "name": "Natural History Museum",
+      "ko": "자연사 박물관",
+      "lat": 51.4967,
+      "lon": -0.1764,
+      "country": "GB"
+    },
+    {
+      "name": "Neuschwanstein Castle",
+      "ko": "노이슈반슈타인 성",
+      "lat": 47.5576,
+      "lon": 10.7498,
+      "country": "DE"
+    },
+    {
+      "name": "Niagara Falls",
+      "ko": "나이아가라 폭포",
+      "lat": 43.0896,
+      "lon": -79.0849,
+      "country": "CA"
+    },
+    {
+      "name": "Notre-Dame",
+      "ko": "노트르담 대성당",
+      "lat": 48.853,
+      "lon": 2.3499,
+      "country": "FR"
+    },
+    {
+      "name": "Oriental Pearl Tower",
+      "ko": "동방명주",
+      "lat": 31.2397,
+      "lon": 121.4995,
+      "country": "CN"
+    },
+    {
+      "name": "Osaka Castle",
+      "ko": "오사카성",
+      "lat": 34.6873,
+      "lon": 135.5262,
+      "country": "JP"
+    },
+    {
+      "name": "Park Güell",
+      "ko": "구엘 공원",
+      "lat": 41.4145,
+      "lon": 2.1527,
+      "country": "ES"
+    },
+    {
+      "name": "Parliament Hill",
+      "ko": "국회의사당",
+      "lat": 45.4236,
+      "lon": -75.7009,
+      "country": "CA"
+    },
+    {
+      "name": "Parthenon",
+      "ko": "파르테논 신전",
+      "lat": 37.9715,
+      "lon": 23.7267,
+      "country": "GR"
+    },
+    {
+      "name": "Petra",
+      "ko": "페트라",
+      "lat": 30.3285,
+      "lon": 35.4444,
+      "country": "JO"
+    },
+    {
+      "name": "Petronas Towers",
+      "ko": "페트로나스 트윈 타워",
+      "lat": 3.1579,
+      "lon": 101.7116,
+      "country": "MY"
+    },
+    {
+      "name": "Prado Museum",
+      "ko": "프라도 미술관",
+      "lat": 40.4138,
+      "lon": -3.6921,
+      "country": "ES"
+    },
+    {
+      "name": "Pyramids of Giza",
+      "ko": "기자의 피라미드",
+      "lat": 29.9792,
+      "lon": 31.1342,
+      "country": "EG"
+    },
+    {
+      "name": "Red Fort",
+      "ko": "레드 포트",
+      "lat": 28.6562,
+      "lon": 77.241,
+      "country": "IN"
+    },
+    {
+      "name": "Red Square",
+      "ko": "붉은 광장",
+      "lat": 55.7539,
+      "lon": 37.6208,
+      "country": "RU"
+    },
+    {
+      "name": "Reichstag",
+      "ko": "제국의회 의사당",
+      "lat": 52.5186,
+      "lon": 13.3762,
+      "country": "DE"
+    },
+    {
+      "name": "Roman Forum",
+      "ko": "로마 포럼",
+      "lat": 41.8925,
+      "lon": 12.4853,
+      "country": "IT"
+    },
+    {
+      "name": "Royal Palace Madrid",
+      "ko": "마드리드 왕궁",
+      "lat": 40.418,
+      "lon": -3.7142,
+      "country": "ES"
+    },
+    {
+      "name": "Sacré-Cœur",
+      "ko": "사크레쾨르 대성당",
+      "lat": 48.8867,
+      "lon": 2.3431,
+      "country": "FR"
+    },
+    {
+      "name": "Sagrada Familia",
+      "ko": "사그라다 파밀리아",
+      "lat": 41.4036,
+      "lon": 2.1744,
+      "country": "ES"
+    },
+    {
+      "name": "Saint Basil's Cathedral",
+      "ko": "성 바실리 대성당",
+      "lat": 55.7525,
+      "lon": 37.6231,
+      "country": "RU"
+    },
+    {
+      "name": "Schönbrunn Palace",
+      "ko": "쇤브룬 궁전",
+      "lat": 48.1848,
+      "lon": 16.3121,
+      "country": "AT"
+    },
+    {
+      "name": "Science Museum",
+      "ko": "과학 박물관",
+      "lat": 51.4978,
+      "lon": -0.1744,
+      "country": "GB"
+    },
+    {
+      "name": "Senso-ji Temple",
+      "ko": "센소지",
+      "lat": 35.7148,
+      "lon": 139.7967,
+      "country": "JP"
+    },
+    {
+      "name": "Sistine Chapel",
+      "ko": "시스티나 성당",
+      "lat": 41.9029,
+      "lon": 12.4545,
+      "country": "IT"
+    },
+    {
+      "name": "Smithsonian",
+      "ko": "스미소니언",
+      "lat": 38.8882,
+      "lon": -77.0199,
+      "country": "US"
+    },
+    {
+      "name": "Space Needle",
+      "ko": "스페이스 니들",
+      "lat": 47.6205,
+      "lon": -122.3493,
+      "country": "US"
+    },
+    {
+      "name": "Sphinx",
+      "ko": "스핑크스",
+      "lat": 29.9753,
+      "lon": 31.1376,
+      "country": "EG"
+    },
+    {
+      "name": "St Paul's Cathedral",
+      "ko": "세인트 폴 대성당",
+      "lat": 51.5138,
+      "lon": -0.0984,
+      "country": "GB"
+    },
+    {
+      "name": "Statue of Liberty",
+      "ko": "자유의 여신상",
+      "lat": 40.6892,
+      "lon": -74.0445,
+      "country": "US"
+    },
+    {
+      "name": "Stonehenge",
+      "ko": "스톤헨지",
+      "lat": 51.1789,
+      "lon": -1.8262,
+      "country": "GB"
+    },
+    {
+      "name": "Sugarloaf Mountain",
+      "ko": "슈가로프산",
+      "lat": -22.9489,
+      "lon": -43.1575,
+      "country": "BR"
+    },
+    {
+      "name": "Summer Palace",
+      "ko": "이화원",
+      "lat": 39.9998,
+      "lon": 116.2754,
+      "country": "CN"
+    },
+    {
+      "name": "Sydney Harbour Bridge",
+      "ko": "시드니 하버 브리지",
+      "lat": -33.8523,
+      "lon": 151.2108,
+      "country": "AU"
+    },
+    {
+      "name": "Sydney Opera House",
+      "ko": "시드니 오페라 하우스",
+      "lat": -33.8568,
+      "lon": 151.2153,
+      "country": "AU"
+    },
+    {
+      "name": "Table Mountain",
+      "ko": "테이블 마운틴",
+      "lat": -33.9628,
+      "lon": 18.4098,
+      "country": "ZA"
+    },
+    {
+      "name": "Taj Mahal",
+      "ko": "타지마할",
+      "lat": 27.1751,
+      "lon": 78.0421,
+      "country": "IN"
+    },
+    {
+      "name": "Tate Modern",
+      "ko": "테이트 모던",
+      "lat": 51.5076,
+      "lon": -0.0994,
+      "country": "GB"
+    },
+    {
+      "name": "Temple of Heaven",
+      "ko": "천단",
+      "lat": 39.8822,
+      "lon": 116.4066,
+      "country": "CN"
+    },
+    {
+      "name": "Terracotta Army",
+      "ko": "병마용",
+      "lat": 34.3848,
+      "lon": 109.2785,
+      "country": "CN"
+    },
+    {
+      "name": "Times Square",
+      "ko": "타임스 스퀘어",
+      "lat": 40.758,
+      "lon": -73.9855,
+      "country": "US"
+    },
+    {
+      "name": "Tokyo Imperial Palace",
+      "ko": "일본 황궁",
+      "lat": 35.6852,
+      "lon": 139.7528,
+      "country": "JP"
+    },
+    {
+      "name": "Tokyo Skytree",
+      "ko": "도쿄 스카이트리",
+      "lat": 35.7101,
+      "lon": 139.8107,
+      "country": "JP"
+    },
+    {
+      "name": "Tokyo Tower",
+      "ko": "도쿄 타워",
+      "lat": 35.6586,
+      "lon": 139.7454,
+      "country": "JP"
+    },
+    {
+      "name": "Tower Bridge",
+      "ko": "타워 브리지",
+      "lat": 51.5055,
+      "lon": -0.0754,
+      "country": "GB"
+    },
+    {
+      "name": "Tower of London",
+      "ko": "런던 타워",
+      "lat": 51.5081,
+      "lon": -0.0759,
+      "country": "GB"
+    },
+    {
+      "name": "Trevi Fountain",
+      "ko": "트레비 분수",
+      "lat": 41.9009,
+      "lon": 12.4833,
+      "country": "IT"
+    },
+    {
+      "name": "Uluru",
+      "ko": "울루루",
+      "lat": -25.3444,
+      "lon": 131.0369,
+      "country": "AU"
+    },
+    {
+      "name": "Vatican Museums",
+      "ko": "바티칸 박물관",
+      "lat": 41.9065,
+      "lon": 12.4536,
+      "country": "IT"
+    },
+    {
+      "name": "Venice Grand Canal",
+      "ko": "베네치아 대운하",
+      "lat": 45.4408,
+      "lon": 12.3155,
+      "country": "IT"
+    },
+    {
+      "name": "Versailles Palace",
+      "ko": "베르사유 궁전",
+      "lat": 48.8049,
+      "lon": 2.1204,
+      "country": "FR"
+    },
+    {
+      "name": "Victoria Falls",
+      "ko": "빅토리아 폭포",
+      "lat": -17.9243,
+      "lon": 25.8572,
+      "country": "ZM"
+    },
+    {
+      "name": "Wat Arun",
+      "ko": "왓 아룬",
+      "lat": 13.7437,
+      "lon": 100.4887,
+      "country": "TH"
+    },
+    {
+      "name": "Western Wall",
+      "ko": "통곡의 벽",
+      "lat": 31.7767,
+      "lon": 35.2345,
+      "country": "IL"
+    },
+    {
+      "name": "Westminster Abbey",
+      "ko": "웨스트민스터 사원",
+      "lat": 51.4993,
+      "lon": -0.1273,
+      "country": "GB"
+    },
+    {
+      "name": "White House",
+      "ko": "백악관",
+      "lat": 38.8977,
+      "lon": -77.0365,
+      "country": "US"
+    },
+    {
+      "name": "Yosemite",
+      "ko": "요세미티",
+      "lat": 37.8651,
+      "lon": -119.5383,
+      "country": "US"
+    }
+  ]
+}
