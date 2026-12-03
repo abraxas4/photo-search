@@ -148,6 +148,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 
                 IndexingStatusCard(
                     indexedCount = uiState.indexedCount,
+                    rescannedCount = uiState.rescannedCount,
                     totalPhotos = uiState.totalPhotos,
                     isIndexing = uiState.isIndexing,
                     status = uiState.indexingStatus,
@@ -269,6 +270,7 @@ fun PartialAccessWarning(modifier: Modifier = Modifier) {
 @Composable
 fun IndexingStatusCard(
     indexedCount: Int,
+    rescannedCount: Int,
     totalPhotos: Int,
     isIndexing: Boolean,
     status: String,
@@ -307,14 +309,22 @@ fun IndexingStatusCard(
                             strokeWidth = 2.dp
                         )
                     }
-                    Text(
-                        text = if (totalPhotos > 0) {
-                            "$indexedCount / $totalPhotos indexed"
-                        } else {
-                            "$indexedCount indexed"
-                        },
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Column {
+                        Text(
+                            text = if (totalPhotos > 0) {
+                                "$indexedCount / $totalPhotos indexed"
+                            } else {
+                                "$indexedCount indexed"
+                            },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (indexedCount > 0 && rescannedCount < indexedCount) {
+                            Text(
+                                text = "Location/landmark re-scan $rescannedCount / $indexedCount",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 }
                 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -367,6 +377,19 @@ fun IndexingStatusCard(
                         progress = { indexedCount.toFloat() / totalPhotos.toFloat() },
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+                
+                if (indexedCount > 0 && rescannedCount < indexedCount) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Location/landmark re-scan $rescannedCount / $indexedCount",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        LinearProgressIndicator(
+                            progress = { rescannedCount.toFloat() / indexedCount.toFloat() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
                 
                 if (status.isNotBlank()) {

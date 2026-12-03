@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [PhotoEntity::class, PhotoFtsEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class PhotoDatabase : RoomDatabase() {
@@ -87,6 +87,22 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
         
+        /**
+         * v1.0.7: adds photos.rescanned so the EXIF/landmark re-scan can resume after a restart.
+         * Photos that already carry place/date/landmark tags were re-scanned by v1.0.6, so they start as done.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 2->3 STARTED =====")
+                database.execSQL("ALTER TABLE photos ADD COLUMN rescanned INTEGER NOT NULL DEFAULT 0")
+                database.execSQL("UPDATE photos SET rescanned = 1 WHERE locationTags != '' OR dateTags != '' OR landmarkTags != ''")
+                val c = database.query("SELECT COUNT(*), SUM(rescanned) FROM photos")
+                c.moveToFirst()
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 2->3 COMPLETED: ${c.getInt(0)} rows, ${c.getInt(1)} already re-scanned =====")
+                c.close()
+            }
+        }
+
         fun getInstance(context: Context): PhotoDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -94,7 +110,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                     PhotoDatabase::class.java,
                     "photo_search.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             com.photosearch.utils.AppLogger.i("PhotoDatabase", "DB_OPEN_OK version=${db.version}")

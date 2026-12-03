@@ -15,7 +15,9 @@ import com.photosearch.ml.TextRecognizer
 import com.photosearch.repository.MediaStoreReader
 import com.photosearch.repository.PhotoRepository
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class IndexingWorker(
@@ -28,6 +30,7 @@ class IndexingWorker(
         const val NOTIFICATION_CHANNEL_ID = "photo_indexing"
         const val NOTIFICATION_ID = 1001
         private const val BATCH_SIZE = 10
+        private const val RESCAN_LOG_EVERY = 25
     }
     
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -109,56 +112,82 @@ class IndexingWorker(
                 return@withContext Result.failure()
             }
             
-            // Get already indexed photos for EXIF re-indexing check
-            val indexedPhotos = try {
-                // first(): a Room Flow never completes, so collect {} here would hang the worker forever
-                database.photoDao().getAllPhotos().first()
+            // Only the URIs / the re-scan queue are loaded (not every full row with its OCR text).
+            val dao = database.photoDao()
+            val tQuery = System.currentTimeMillis()
+            val indexedUris: Set<String> = try {
+                dao.getAllUris().toHashSet()
             } catch (e: Exception) {
                 com.photosearch.utils.AppLogger.e("IndexingWorker", "Error getting indexed photos", e)
+                emptySet()
+            }
+            // Persisted queue: rescanned=0 photos, newest first. A restart simply continues with what is left.
+            val needsRescan: List<String> = try {
+                dao.getUrisNeedingRescan()
+            } catch (e: Exception) {
+                com.photosearch.utils.AppLogger.e("IndexingWorker", "Error getting re-scan queue", e)
                 emptyList()
             }
-            
-            val indexedUris = indexedPhotos.map { it.contentUri }.toSet()
+            com.photosearch.utils.AppLogger.i("IndexingWorker", "Loaded ${indexedUris.size} indexed URIs and ${needsRescan.size} re-scan candidates in ${System.currentTimeMillis() - tQuery} ms (${com.photosearch.utils.MemStats.describe()})")
             
             // Filter out already indexed images
             val imagesToIndex = allImages.filter { image ->
                 !indexedUris.contains(image.uri.toString())
             }
             
-            // Find photos that need EXIF re-indexing (already indexed but no location/date)
-            val needsExifReindex = indexedPhotos.filter { photo ->
-                photo.locationTags.isEmpty() && photo.dateTags.isEmpty()
-            }
+            com.photosearch.utils.AppLogger.i("IndexingWorker", "Found ${allImages.size} total images, ${imagesToIndex.size} new to index, ${needsRescan.size} need location/landmark re-scan")
             
-            com.photosearch.utils.AppLogger.i("IndexingWorker", "Found ${allImages.size} total images, ${imagesToIndex.size} new to index, ${needsExifReindex.size} need EXIF re-index")
-            
-            // First, do EXIF re-index for existing photos (cheap, no OCR/YOLO)
-            if (needsExifReindex.isNotEmpty()) {
-                com.photosearch.utils.AppLogger.i("IndexingWorker", "===== EXIF RE-INDEX PASS STARTED (${needsExifReindex.size} photos) =====")
-                var exifProcessed = 0
-                var exifSuccess = 0
-                
-                needsExifReindex.forEach { photo ->
-                    try {
-                        val uri = android.net.Uri.parse(photo.contentUri)
-                        val success = repository.reindexExifOnly(uri)
-                        if (success) exifSuccess++ else {
-                            com.photosearch.utils.AppLogger.w("IndexingWorker", "EXIF_SKIP: Failed to re-index ${photo.contentUri}")
+            // First, re-scan EXIF place/date + landmarks for existing photos (cheap, no OCR/YOLO)
+            if (needsRescan.isNotEmpty()) {
+                val total = needsRescan.size
+                com.photosearch.utils.AppLogger.i("IndexingWorker", "===== RESCAN PASS STARTED ($total photos, ${com.photosearch.utils.MemStats.describe()}) =====")
+                var processed = 0
+                var ok = 0
+                var skipped = 0
+                var reason = "COMPLETED"
+                val tPass = System.currentTimeMillis()
+                try {
+                    for (uriString in needsRescan) {
+                        if (isStopped) {
+                            reason = "STOPPED_BY_SYSTEM (isStopped=true)"
+                            break
                         }
-                    } catch (e: Exception) {
-                        com.photosearch.utils.AppLogger.e("IndexingWorker", "EXIF_SKIP: Exception re-indexing ${photo.contentUri}", e)
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            if (repository.reindexExifOnly(android.net.Uri.parse(uriString))) ok++ else {
+                                skipped++
+                                com.photosearch.utils.AppLogger.w("IndexingWorker", "EXIF_SKIP: Failed to re-index $uriString")
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            skipped++
+                            com.photosearch.utils.AppLogger.e("IndexingWorker", "EXIF_SKIP: ${e.javaClass.simpleName} re-indexing $uriString (${com.photosearch.utils.MemStats.describe()})", e)
+                        }
+                        processed++
+                        
+                        if (processed % RESCAN_LOG_EVERY == 0) {
+                            val sec = (System.currentTimeMillis() - tPass) / 1000.0
+                            com.photosearch.utils.AppLogger.i("IndexingWorker", "RESCAN_PROGRESS: $processed / $total (ok=$ok, skipped=$skipped, ${String.format("%.1f", processed / maxOf(sec, 0.001))} photos/s, ${com.photosearch.utils.MemStats.describe()})")
+                        }
+                        
+                        // Update notification
+                        try {
+                            setForeground(createForegroundInfo(processed, total))
+                        } catch (e: Exception) {
+                            // Foreground update can fail, just log and continue
+                        }
                     }
-                    exifProcessed++
-                    
-                    // Update notification
-                    try {
-                        setForeground(createForegroundInfo(exifProcessed, needsExifReindex.size))
-                    } catch (e: Exception) {
-                        // Foreground update can fail, just log and continue
-                    }
+                } catch (e: CancellationException) {
+                    reason = "CANCELLED (${e.message})"
+                    throw e
+                } catch (e: Throwable) {
+                    reason = "ERROR ${e.javaClass.name}: ${e.message}"
+                    throw e
+                } finally {
+                    com.photosearch.utils.AppLogger.i("IndexingWorker", "===== RESCAN PASS ENDED: reason=$reason, $processed / $total processed (ok=$ok, skipped=$skipped) in ${(System.currentTimeMillis() - tPass) / 1000}s, ${com.photosearch.utils.MemStats.describe()} =====")
                 }
-                
-                com.photosearch.utils.AppLogger.i("IndexingWorker", "===== EXIF RE-INDEX COMPLETED: $exifSuccess successful, ${exifProcessed - exifSuccess} skipped =====")
+                if (reason != "COMPLETED") return@withContext Result.failure()
             }
             
             if (imagesToIndex.isEmpty()) {
@@ -219,8 +248,12 @@ class IndexingWorker(
             com.photosearch.utils.AppLogger.i("IndexingWorker", "===== INDEXING COMPLETED: $successCount successful, $skipCount skipped, $processedCount total processed =====")
             
             Result.success()
-        } catch (e: Exception) {
-            com.photosearch.utils.AppLogger.e("IndexingWorker", "FATAL: Uncaught exception during indexing", e)
+        } catch (e: CancellationException) {
+            com.photosearch.utils.AppLogger.i("IndexingWorker", "STOP_REASON: worker cancelled (${e.message}) (${com.photosearch.utils.MemStats.describe()})")
+            throw e
+        } catch (e: Throwable) {
+            // Throwable: an OutOfMemoryError used to fail the worker without a single log line.
+            com.photosearch.utils.AppLogger.e("IndexingWorker", "STOP_REASON: FATAL ${e.javaClass.name} during indexing (${com.photosearch.utils.MemStats.describe()})", e)
             Result.failure()
         }
     }

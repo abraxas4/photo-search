@@ -20,6 +20,18 @@ interface PhotoDao {
     
     @Query("SELECT COUNT(*) FROM photos")
     fun getIndexedCount(): Flow<Int>
+
+    /** Photos whose EXIF/landmark re-scan is done (shown as "X / Y" on the main screen). */
+    @Query("SELECT COUNT(*) FROM photos WHERE rescanned = 1")
+    fun getRescannedCount(): Flow<Int>
+
+    /** Only the URIs: loading every full row (with OCR text) just to learn what is indexed is slow and memory-hungry. */
+    @Query("SELECT contentUri FROM photos")
+    suspend fun getAllUris(): List<String>
+
+    /** Re-scan queue, newest first. Persisted via the rescanned column, so a restart resumes here. */
+    @Query("SELECT contentUri FROM photos WHERE rescanned = 0 ORDER BY indexedAt DESC")
+    suspend fun getUrisNeedingRescan(): List<String>
     
     @Query("""
         SELECT p.* FROM photos p

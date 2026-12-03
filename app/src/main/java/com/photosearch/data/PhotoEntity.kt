@@ -18,7 +18,10 @@ data class PhotoEntity(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val dateTaken: Long? = null,
-    val landmarkTags: String = "" // Bilingual landmark tags (GPS + Vision union)
+    val landmarkTags: String = "", // Bilingual landmark tags (GPS + Vision union)
+    // 1 once the photo has had its EXIF place/date + landmark pass (v1.0.7). Lets a re-scan resume after
+    // a restart instead of starting over, and stops photos with no EXIF from being re-scanned every run.
+    val rescanned: Int = 0
 )
 
 @Entity(tableName = "photos_fts")

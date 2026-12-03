@@ -7,7 +7,7 @@ An Android app that searches the photos on the phone. Optical character recognit
 There is no `INTERNET` permission. The app does not upload photos.
 
 Package: `io.github.abraxas4.photosearch`  
-Current version: 1.0.6 (versionCode 7)
+Current version: 1.0.7 (versionCode 8)
 
 ## What it does
 

@@ -32,6 +32,7 @@ data class MainUiState(
     val filterType: FilterType = FilterType.ALL,
     val photos: List<PhotoEntity> = emptyList(),
     val indexedCount: Int = 0,
+    val rescannedCount: Int = 0,
     val totalPhotos: Int = 0,
     val isIndexing: Boolean = false,
     val indexingStatus: String = "",
@@ -86,6 +87,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } catch (e: Exception) {
                     com.photosearch.utils.AppLogger.e("MainViewModel", "DB_ERROR: observing indexed count failed: ${e.javaClass.simpleName}: ${e.message}", e)
+                }
+            }
+            
+            // Observe location/landmark re-scan progress (photos with rescanned = 1)
+            viewModelScope.launch {
+                try {
+                    repo.getRescannedCount().collectLatest { count ->
+                        _uiState.value = _uiState.value.copy(rescannedCount = count)
+                    }
+                } catch (e: Exception) {
+                    com.photosearch.utils.AppLogger.e("MainViewModel", "DB_ERROR: observing re-scan count failed: ${e.javaClass.simpleName}: ${e.message}", e)
                 }
             }
             

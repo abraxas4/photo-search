@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.abraxas4.photosearch"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "1.0.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -82,6 +82,11 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                // Android apps get a limited Java heap (about 256-512 MB). Run unit tests under a similar
+                // cap so memory bugs (like loading a 60 MB JSON into org.json) show up here too.
+                it.maxHeapSize = (System.getenv("TEST_MAX_HEAP") ?: "384m")
+            }
         }
     }
     buildFeatures {

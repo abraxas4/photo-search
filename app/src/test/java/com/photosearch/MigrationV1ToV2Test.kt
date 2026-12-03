@@ -22,6 +22,15 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class MigrationV1ToV2Test {
 
+    @org.junit.Before
+    fun resetSingleton() {
+        // PhotoDatabase caches one instance per JVM; tests need a fresh open of the file they just built.
+        val f = PhotoDatabase.Companion::class.java.declaringClass.getDeclaredField("INSTANCE")
+        f.isAccessible = true
+        (f.get(null) as? PhotoDatabase)?.close()
+        f.set(null, null)
+    }
+
     private fun createV1Db(context: Context, rows: Int) {
         val f = context.getDatabasePath("photo_search.db")
         f.parentFile?.mkdirs(); f.delete()
@@ -57,7 +66,9 @@ class MigrationV1ToV2Test {
         dao.insertPhoto(p.copy(locationTags = "London/런던", landmarkTags = "Eiffel Tower/에펠탑", indexedAt = 5L))
         assertEquals(1, dao.searchPhotos("Eiffel").first().size)       // new FTS columns + recreated triggers
         assertEquals(1, dao.searchPhotos("London").first().size)
-        assertTrue(db.openHelper.writableDatabase.version == 2)
+        assertTrue(db.openHelper.writableDatabase.version == 3)
+        assertEquals(0, dao.getRescannedCount().first())              // nothing had tags yet, whole queue still pending
+        assertEquals(300, dao.getUrisNeedingRescan().size)
         db.close()
     }
 }

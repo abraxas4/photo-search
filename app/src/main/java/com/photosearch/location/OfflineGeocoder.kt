@@ -15,6 +15,16 @@ data class GeoLocation(
 )
 
 class OfflineGeocoder(context: Context) {
+
+    companion object {
+        @Volatile private var shared: OfflineGeocoder? = null
+
+        /** One process-wide instance so the city dataset is parsed once, not once per worker run. */
+        fun shared(context: Context): OfflineGeocoder =
+            shared ?: synchronized(this) {
+                shared ?: OfflineGeocoder(context.applicationContext).also { shared = it }
+            }
+    }
     
     private val cities: List<City>
     private val countries: Map<String, Country>

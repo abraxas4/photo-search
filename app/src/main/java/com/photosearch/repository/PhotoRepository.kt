@@ -33,8 +33,8 @@ class PhotoRepository(
 ) {
     
     private val exifExtractor by lazy { ExifExtractor(context) }
-    private val offlineGeocoder by lazy { OfflineGeocoder(context) }
-    private val landmarkFinder by lazy { LandmarkFinder(context) }
+    private val offlineGeocoder by lazy { OfflineGeocoder.shared(context) }
+    private val landmarkFinder by lazy { LandmarkFinder.shared(context) }
     private val visionLandmarkClassifier by lazy { VisionLandmarkClassifier(context).also { it.initialize() } }
 
     /** Vision landmark tags (photo content only). Never throws. */
@@ -53,6 +53,8 @@ class PhotoRepository(
             .joinToString(", ")
     
     fun getIndexedCount(): Flow<Int> = photoDao.getIndexedCount()
+
+    fun getRescannedCount(): Flow<Int> = photoDao.getRescannedCount()
     
     fun searchPhotos(query: String): Flow<List<PhotoEntity>> {
         return if (query.isBlank()) {
@@ -187,7 +189,8 @@ class PhotoRepository(
                 latitude = exifData?.latitude,
                 longitude = exifData?.longitude,
                 dateTaken = exifData?.dateTaken?.time,
-                landmarkTags = mergedLandmarkTags
+                landmarkTags = mergedLandmarkTags,
+                rescanned = 1 // freshly indexed: EXIF + landmarks were just done, nothing to re-scan
             )
             
             photoDao.insertPhoto(entity)
@@ -378,13 +381,19 @@ class PhotoRepository(
                 latitude = exifData?.latitude,
                 longitude = exifData?.longitude,
                 dateTaken = exifData?.dateTaken?.time,
-                landmarkTags = mergedLandmarkTags
+                landmarkTags = mergedLandmarkTags,
+                // Persisted per photo so a restart resumes after the last finished photo. If EXIF could not
+                // be read at all (exception), leave it 0 so the photo is tried again next run.
+                rescanned = if (exifData != null) 1 else 0
             )
             
             photoDao.insertPhoto(updated)
             true
-        } catch (e: Exception) {
-            com.photosearch.utils.AppLogger.e("PhotoRepository", "Failed to re-index EXIF for $uri", e)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // Throwable (not only Exception): an OutOfMemoryError here used to end the whole re-scan with no log.
+            com.photosearch.utils.AppLogger.e("PhotoRepository", "Failed to re-index EXIF for $uri (${com.photosearch.utils.MemStats.describe()})", e)
             false
         }
     }
