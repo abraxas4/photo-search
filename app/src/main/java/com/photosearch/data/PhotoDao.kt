@@ -58,6 +58,16 @@ interface PhotoDao {
     @Query("SELECT * FROM photos ORDER BY indexedAt DESC")
     fun getAllPhotos(): Flow<List<PhotoEntity>>
     
+    /** Full re-index queue (photos below the requested generation), newest first; persisted per photo. */
+    @Query("SELECT contentUri FROM photos WHERE indexGen < :gen ORDER BY indexedAt DESC")
+    suspend fun getUrisBelowGen(gen: Int): List<String>
+
+    @Query("SELECT COUNT(*) FROM photos WHERE indexGen >= :gen")
+    fun observeCountAtGen(gen: Int): Flow<Int>
+
+    @Query("SELECT MAX(indexGen) FROM photos")
+    suspend fun getMaxIndexGen(): Int?
+
     @Query("DELETE FROM photos WHERE contentUri = :uri")
     suspend fun deletePhoto(uri: String)
 }

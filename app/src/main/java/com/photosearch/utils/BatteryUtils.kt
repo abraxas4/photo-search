@@ -7,7 +7,7 @@ import android.os.BatteryManager
 
 object BatteryUtils {
     
-    private const val MIN_BATTERY_PERCENT = 50
+    const val MIN_BATTERY_PERCENT = 50
     
     fun shouldIndexBasedOnBattery(context: Context): Boolean {
         val batteryStatus = getBatteryStatus(context)

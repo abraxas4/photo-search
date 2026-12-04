@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.abraxas4.photosearch"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 9
+        versionName = "1.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -139,6 +139,8 @@ dependencies {
 
     // ML Kit Text Recognition Korean (unbundled - via Google Play Services)
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-korean:16.0.1")
+    // Face detection, BUNDLED model (works offline, no Play-services model download)
+    implementation("com.google.mlkit:face-detection:16.1.7")
 
     // TensorFlow Lite
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
@@ -152,6 +154,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.test:core:1.6.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")

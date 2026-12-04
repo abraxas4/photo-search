@@ -38,7 +38,9 @@ data class MainUiState(
     val indexingStatus: String = "",
     val hasStoragePermission: Boolean = false,
     val hasFullAccess: Boolean = false,
-    val selectedPhoto: PhotoEntity? = null,
+    val detail: DetailSession<PhotoEntity>? = null,
+    val fullTargetGen: Int = 0,
+    val fullDoneCount: Int = 0,
     val mlInitialized: Boolean = false,
     val mlInitError: String? = null
 )
@@ -101,6 +103,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             
+            // Full re-index progress: photos at the requested generation / indexed photos
+            viewModelScope.launch {
+                try {
+                    com.photosearch.utils.IndexPrefs.targetFlow(application).collectLatest { gen ->
+                        _uiState.value = _uiState.value.copy(fullTargetGen = gen)
+                        if (gen > 0) repo.observeCountAtGen(gen).collectLatest { done ->
+                            _uiState.value = _uiState.value.copy(fullDoneCount = done)
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.photosearch.utils.AppLogger.e("MainViewModel", "DB_ERROR: observing full re-index progress failed: ${e.message}", e)
+                }
+            }
+
             // Observe work status
             observeWorkStatus()
             
@@ -147,7 +165,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
-    fun startIndexing() {
+    fun startIndexing() = enqueue(ExistingWorkPolicy.KEEP)
+
+    private fun enqueue(policy: ExistingWorkPolicy) {
         viewModelScope.launch {
             try {
                 com.photosearch.utils.AppLogger.i("MainViewModel", "User requested indexing start")
@@ -175,7 +195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 
                 workManager.enqueueUniqueWork(
                     IndexingWorker.WORK_NAME,
-                    ExistingWorkPolicy.KEEP,
+                    policy,
                     workRequest
                 )
                 
@@ -202,14 +222,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
+    /** Opens the swipeable detail view on the current result list (snapshot, same order as the grid). */
     fun selectPhoto(photo: PhotoEntity?) {
-        _uiState.value = _uiState.value.copy(selectedPhoto = photo)
+        _uiState.value = _uiState.value.copy(
+            detail = photo?.let { DetailPager.open(_uiState.value.photos, it) { p -> p.contentUri } }
+        )
+    }
+
+    /** Index Now: full re-index of every photo (resumable). New photos keep being indexed automatically. */
+    fun startFullReindex() {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            try {
+                val gen = com.photosearch.utils.IndexPrefs.requestFullReindex(getApplication(), repo.maxIndexGen())
+                com.photosearch.utils.AppLogger.i("MainViewModel", "FULL_REINDEX_REQUESTED: target gen $gen for ${_uiState.value.indexedCount} photos")
+                enqueue(ExistingWorkPolicy.REPLACE)
+            } catch (e: Exception) {
+                com.photosearch.utils.AppLogger.e("MainViewModel", "START_FAILED: full re-index: ${e.javaClass.simpleName}: ${e.message}", e)
+            }
+        }
     }
     
+    private var loadJob: kotlinx.coroutines.Job? = null
+
     private fun loadPhotos() {
         val repo = repository ?: return
-        
-        viewModelScope.launch {
+        // One collector at a time (previously every query change added another collector that kept writing).
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             try {
                 val flow = when (_uiState.value.filterType) {
                     FilterType.ALL -> {
@@ -222,10 +262,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     FilterType.BUSINESS_CARDS -> repo.getBusinessCards()
                     FilterType.TAGS -> repo.getPhotosWithTags()
                 }
-                
-                flow.collectLatest { photos ->
+                val label = "${_uiState.value.filterType}/'${_uiState.value.searchQuery}'"
+                with(ResultListDebounce) {
+                    flow.throttleLatest { n ->
+                        com.photosearch.utils.AppLogger.d("MainViewModel", "RESULTS_DEBOUNCED: n_updates=$n coalesced into 1 for $label (RESULTS_DEBOUNCE_MS=${ResultListDebounce.RESULTS_DEBOUNCE_MS})")
+                    }
+                }.collect { photos ->
                     _uiState.value = _uiState.value.copy(photos = photos)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 com.photosearch.utils.AppLogger.e("MainViewModel", "DB_ERROR: loading photos failed: ${e.javaClass.simpleName}: ${e.message}", e)
             }

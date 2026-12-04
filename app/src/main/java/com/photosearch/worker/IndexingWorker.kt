@@ -121,9 +121,22 @@ class IndexingWorker(
                 com.photosearch.utils.AppLogger.e("IndexingWorker", "Error getting indexed photos", e)
                 emptySet()
             }
+            // Full re-index queue (Index Now): photos below the target generation, newest first. Persisted per photo.
+            val targetGen = com.photosearch.utils.IndexPrefs.targetGen(applicationContext)
+            val needsFull: List<String> = try {
+                if (targetGen > 0) dao.getUrisBelowGen(targetGen) else emptyList()
+            } catch (e: Exception) {
+                com.photosearch.utils.AppLogger.e("IndexingWorker", "Error getting full re-index queue", e)
+                emptyList()
+            }
+            com.photosearch.utils.AppLogger.i("IndexingWorker", "LIMITS: ${com.photosearch.utils.Limits.describe()}")
             // Persisted queue: rescanned=0 photos, newest first. A restart simply continues with what is left.
+            // Skipped while a full re-index is pending: the full pass redoes EXIF/landmarks for those photos anyway.
             val needsRescan: List<String> = try {
-                dao.getUrisNeedingRescan()
+                if (needsFull.isNotEmpty()) {
+                    com.photosearch.utils.AppLogger.i("IndexingWorker", "RESCAN_SKIPPED: full re-index pending (${needsFull.size} photos, target gen $targetGen) covers EXIF/landmarks")
+                    emptyList()
+                } else dao.getUrisNeedingRescan()
             } catch (e: Exception) {
                 com.photosearch.utils.AppLogger.e("IndexingWorker", "Error getting re-scan queue", e)
                 emptyList()
@@ -192,7 +205,6 @@ class IndexingWorker(
             
             if (imagesToIndex.isEmpty()) {
                 com.photosearch.utils.AppLogger.i("IndexingWorker", "No new images to index")
-                return@withContext Result.success()
             }
             
             var processedCount = 0
@@ -237,6 +249,59 @@ class IndexingWorker(
                 }
             }
             
+            // Full re-index pass (Index Now): OCR, YOLO, EXIF place/date, GPS + vision landmarks, faces.
+            if (needsFull.isNotEmpty()) {
+                val total = needsFull.size
+                com.photosearch.utils.AppLogger.i("IndexingWorker", "===== FULL RE-INDEX PASS STARTED (gen $targetGen, $total photos, ${com.photosearch.utils.MemStats.describe()}) =====")
+                var processed = 0
+                var ok = 0
+                var skipped = 0
+                var reason = "COMPLETED"
+                val tPass = System.currentTimeMillis()
+                try {
+                    loop@ for ((batchIndex, batch) in needsFull.chunked(BATCH_SIZE).withIndex()) {
+                        if (isStopped) { reason = "STOPPED_BY_SYSTEM (isStopped=true)"; break@loop }
+                        // Same battery rule as new photos (>= 50% or charging), checked between batches
+                        val batteryNow = com.photosearch.utils.BatteryUtils.getBatteryStatus(applicationContext)
+                        if (!com.photosearch.utils.BatteryUtils.shouldIndexBasedOnBattery(applicationContext)) {
+                            reason = "PAUSE_REASON: battery ${batteryNow.batteryPercent}% (not charging) at batch $batchIndex"
+                            break@loop
+                        }
+                        for (uriString in batch) {
+                            if (isStopped) { reason = "STOPPED_BY_SYSTEM (isStopped=true)"; break@loop }
+                            currentCoroutineContext().ensureActive()
+                            try {
+                                if (repository.reindexFull(uriString, targetGen)) ok++ else {
+                                    skipped++
+                                    com.photosearch.utils.AppLogger.w("IndexingWorker", "FULL_REINDEX_SKIP: could not re-index $uriString (kept old tags, retried next run)")
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                skipped++
+                                com.photosearch.utils.AppLogger.e("IndexingWorker", "FULL_REINDEX_SKIP: ${e.javaClass.simpleName} for $uriString (${com.photosearch.utils.MemStats.describe()})", e)
+                            }
+                            processed++
+                            if (processed % RESCAN_LOG_EVERY == 0) {
+                                val sec = (System.currentTimeMillis() - tPass) / 1000.0
+                                com.photosearch.utils.AppLogger.i("IndexingWorker", "FULL_REINDEX_PROGRESS: $processed / $total (ok=$ok, skipped=$skipped, ${String.format("%.2f", processed / maxOf(sec, 0.001))} photos/s, ${com.photosearch.utils.MemStats.describe()})")
+                            }
+                            try { setForeground(createForegroundInfo(processed, total)) } catch (e: Exception) { }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    reason = "CANCELLED (${e.message})"
+                    throw e
+                } catch (e: Throwable) {
+                    reason = "ERROR ${e.javaClass.name}: ${e.message}"
+                    throw e
+                } finally {
+                    com.photosearch.utils.AppLogger.i("IndexingWorker", "===== FULL RE-INDEX PASS ENDED: reason=$reason, $processed / $total processed (ok=$ok, skipped=$skipped) in ${(System.currentTimeMillis() - tPass) / 1000}s, ${com.photosearch.utils.MemStats.describe()} =====")
+                }
+                if (reason.startsWith("PAUSE_REASON")) return@withContext Result.retry()
+                if (reason != "COMPLETED") return@withContext Result.failure()
+            }
+
             // Cleanup
             try {
                 textRecognizer.close()

@@ -7,7 +7,7 @@ An Android app that searches the photos on the phone. Optical character recognit
 There is no `INTERNET` permission. The app does not upload photos.
 
 Package: `io.github.abraxas4.photosearch`  
-Current version: 1.0.7 (versionCode 8)
+Current version: 1.0.8 (versionCode 9)
 
 ## What it does
 
@@ -15,7 +15,10 @@ Current version: 1.0.7 (versionCode 8)
 - **Object tags** from a bundled YOLOv11 nano model.
 - **Place and date tags** from EXIF, with offline reverse geocoding (GeoNames-derived city and landmark lists packed in the APK).
 - **Landmark tags** are the union of two sources: nearby named places from GPS (within 2 km), and a photo-content classifier (Google's on-device landmark models) when the top score is at least 0.9. Either side is enough for a tag to be stored.
-- **Search** looks at OCR text, tags, place, date, and landmark names. Known Korean names are stored as `English/한글` so either language matches.
+- **People** (on-device only): ML Kit face detection (bundled model), 4-point alignment to 112x112, MobileFaceNet embeddings (128-d), incremental clustering by cosine similarity. The People screen lists clusters biggest first; name one ("이 사람은 누구예요?") and the name becomes searchable. Clusters can be merged (also by giving two clusters the same name), renamed, and a wrong face can be removed. New faces close to a named person get that name automatically. Thresholds are provisional, see `faces/FaceConfig.kt` and `tools/face_threshold/`.
+- **Index Now** = full re-index of every photo (OCR, objects, place/date, landmarks, faces), resumable after a kill; new photos are still indexed automatically.
+- **Photo detail** swipes left/right through the current result list.
+- **Search** looks at OCR text, tags, place, date, landmark names and person names. Known Korean names are stored as `English/한글` so either language matches.
 - **Background indexing** continues after you leave the app; a notification shows progress. Indexing runs when the battery is at least 50% or the phone is charging.
 - An in-app **Logs** screen records limit decisions (`PAUSE_REASON`, `LANDMARK_LOW_CONF`, and similar).
 
@@ -71,6 +74,7 @@ This repository does not choose a license for the app source itself. Third-party
 
 - **GeoNames** city and points-of-interest data (the JSON files under `app/src/main/assets/`, used for offline geocoding and GPS landmark names): [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribution: [GeoNames](https://www.geonames.org/).
 - **Google landmarks on-device classifiers** (the six TFLite models downloaded by `scripts/fetch_landmark_models.sh`): [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Source: [Kaggle — google/landmarks](https://www.kaggle.com/models/google/landmarks).
+- **MobileFaceNet** face embedding TFLite model (`app/src/main/assets/face_models/mobilefacenet.tflite`, 5.1 MB): [Apache License 2.0](https://github.com/sirius-ai/MobileFaceNet_TF/blob/master/LICENSE). Source: [sirius-ai/MobileFaceNet_TF](https://github.com/sirius-ai/MobileFaceNet_TF), TFLite file from the Apache-2.0 fork [dangnh0611/MobileFaceNet_TF](https://github.com/dangnh0611/MobileFaceNet_TF). It was trained on the MS1M face dataset (research dataset); check that this is acceptable for your use.
 - **YOLO11** nano TFLite model (`app/src/main/assets/yolo11n.tflite`): [AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE) (Ultralytics). Distributing an app that includes this model may require you to offer the corresponding source under AGPL-3.0. Confirm that this is acceptable before you ship a build.
 
 Other libraries (AndroidX, TensorFlow Lite, ML Kit, Coil, WorkManager, Room, and so on) are pulled in by Gradle and keep their own licenses.

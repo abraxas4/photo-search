@@ -35,6 +35,7 @@ class PhotoRepository(
     private val exifExtractor by lazy { ExifExtractor(context) }
     private val offlineGeocoder by lazy { OfflineGeocoder.shared(context) }
     private val landmarkFinder by lazy { LandmarkFinder.shared(context) }
+    private val faceIndex by lazy { com.photosearch.faces.FaceIndex.get(context) }
     private val visionLandmarkClassifier by lazy { VisionLandmarkClassifier(context).also { it.initialize() } }
 
     /** Vision landmark tags (photo content only). Never throws. */
@@ -55,6 +56,10 @@ class PhotoRepository(
     fun getIndexedCount(): Flow<Int> = photoDao.getIndexedCount()
 
     fun getRescannedCount(): Flow<Int> = photoDao.getRescannedCount()
+
+    fun observeCountAtGen(gen: Int): Flow<Int> = photoDao.observeCountAtGen(gen)
+
+    suspend fun maxIndexGen(): Int = withContext(Dispatchers.IO) { photoDao.getMaxIndexGen() ?: 0 }
     
     fun searchPhotos(query: String): Flow<List<PhotoEntity>> {
         return if (query.isBlank()) {
@@ -74,7 +79,28 @@ class PhotoRepository(
         return photoDao.getPhotoBySignature(uri, dateModified, size) != null
     }
     
-    suspend fun indexPhoto(mediaImage: MediaImage): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Full re-index of an already indexed photo (Index Now): the whole pipeline again, then indexGen = [gen].
+     * Returns false when the photo cannot be decoded any more (it stays in the queue and is retried next run).
+     */
+    suspend fun reindexFull(uri: String, gen: Int): Boolean {
+        val existing = photoDao.getPhotoByUri(uri) ?: return false
+        return indexPhoto(MediaImage(Uri.parse(uri), existing.dateModified, existing.size), gen)
+    }
+
+    /** Faces of one photo -> names of the recognised (named) people. Never throws except cancellation. */
+    private suspend fun indexFaces(uri: Uri, bitmap: Bitmap): String? = try {
+        val m = com.photosearch.utils.ImageOrientation.matrixFor(contentResolver, uri)
+        val up = com.photosearch.utils.ImageOrientation.upright(bitmap, m)
+        try { faceIndex.indexFaces(uri.toString(), up) } finally { if (up !== bitmap) up.recycle() }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        com.photosearch.utils.AppLogger.e("PhotoRepository", "FACE_ERROR: face indexing failed for $uri (${e.javaClass.simpleName}: ${e.message}); photo keeps its other tags", e)
+        null
+    }
+
+    suspend fun indexPhoto(mediaImage: MediaImage, gen: Int = com.photosearch.utils.IndexPrefs.targetGen(context)): Boolean = withContext(Dispatchers.IO) {
         var bitmap: Bitmap? = null
         try {
             // Load bitmap with proper downsampling
@@ -174,6 +200,10 @@ class PhotoRepository(
             val visionTags = classifyVisionLandmarks(bitmap, exifData?.latitude, exifData?.longitude, mediaImage.uri)
             val mergedLandmarkTags = mergeLandmarkTags(landmarkTags, visionTags)
 
+            // Faces (people search). On failure keep the names the photo had before.
+            val personNames = indexFaces(mediaImage.uri, bitmap)
+                ?: (photoDao.getPhotoByUri(mediaImage.uri.toString())?.personNames ?: "")
+
             // Create entity
             val entity = PhotoEntity(
                 contentUri = mediaImage.uri.toString(),
@@ -190,12 +220,16 @@ class PhotoRepository(
                 longitude = exifData?.longitude,
                 dateTaken = exifData?.dateTaken?.time,
                 landmarkTags = mergedLandmarkTags,
-                rescanned = 1 // freshly indexed: EXIF + landmarks were just done, nothing to re-scan
+                rescanned = 1, // freshly indexed: EXIF + landmarks were just done, nothing to re-scan
+                personNames = personNames,
+                indexGen = gen
             )
             
             photoDao.insertPhoto(entity)
             
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             com.photosearch.utils.AppLogger.e("PhotoRepository", "SKIP: Exception indexing ${mediaImage.uri}", e)
             false

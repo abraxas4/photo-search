@@ -8,13 +8,15 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [PhotoEntity::class, PhotoFtsEntity::class],
-    version = 3,
+    entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class],
+    version = 4,
     exportSchema = true
 )
 abstract class PhotoDatabase : RoomDatabase() {
     
     abstract fun photoDao(): PhotoDao
+
+    abstract fun faceDao(): FaceDao
     
     companion object {
         @Volatile
@@ -103,6 +105,45 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v1.0.8: faces + persons tables (people search), photos.personNames (also in FTS) and photos.indexGen
+         * (resumable full re-index). Same FTS rebuild recipe as 1->2: drop the content-sync triggers, recreate
+         * the FTS table with Room's exact SQL (now 7 columns), 'rebuild', recreate the triggers.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 3->4 STARTED =====")
+                database.execSQL("ALTER TABLE photos ADD COLUMN personNames TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE photos ADD COLUMN indexGen INTEGER NOT NULL DEFAULT 0")
+                database.execSQL("CREATE TABLE IF NOT EXISTS `faces` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `photoUri` TEXT NOT NULL, `boxLeft` REAL NOT NULL, `boxTop` REAL NOT NULL, `boxRight` REAL NOT NULL, `boxBottom` REAL NOT NULL, `embedding` BLOB NOT NULL, `personId` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_faces_photoUri` ON `faces` (`photoUri`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_faces_personId` ON `faces` (`personId`)")
+                database.execSQL("CREATE TABLE IF NOT EXISTS `persons` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT, `createdAt` INTEGER NOT NULL)")
+
+                for (t in listOf("BEFORE_UPDATE", "BEFORE_DELETE", "AFTER_UPDATE", "AFTER_INSERT")) {
+                    database.execSQL("DROP TRIGGER IF EXISTS room_fts_content_sync_photos_fts_$t")
+                }
+                database.execSQL("DROP TABLE IF EXISTS photos_fts")
+                database.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `photos_fts` USING FTS4(" +
+                        "`ocrText` TEXT NOT NULL, `phoneNumbers` TEXT NOT NULL, `tags` TEXT NOT NULL, " +
+                        "`locationTags` TEXT NOT NULL, `dateTags` TEXT NOT NULL, `landmarkTags` TEXT NOT NULL, " +
+                        "`personNames` TEXT NOT NULL, content=`photos`)"
+                )
+                database.execSQL("INSERT INTO photos_fts(photos_fts) VALUES('rebuild')")
+                val cols = "`ocrText`, `phoneNumbers`, `tags`, `locationTags`, `dateTags`, `landmarkTags`, `personNames`"
+                val newCols = "NEW.`ocrText`, NEW.`phoneNumbers`, NEW.`tags`, NEW.`locationTags`, NEW.`dateTags`, NEW.`landmarkTags`, NEW.`personNames`"
+                database.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_photos_fts_BEFORE_UPDATE BEFORE UPDATE ON `photos` BEGIN DELETE FROM `photos_fts` WHERE `docid`=OLD.`rowid`; END")
+                database.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_photos_fts_BEFORE_DELETE BEFORE DELETE ON `photos` BEGIN DELETE FROM `photos_fts` WHERE `docid`=OLD.`rowid`; END")
+                database.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_photos_fts_AFTER_UPDATE AFTER UPDATE ON `photos` BEGIN INSERT INTO `photos_fts`(`docid`, $cols) VALUES (NEW.`rowid`, $newCols); END")
+                database.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_photos_fts_AFTER_INSERT AFTER INSERT ON `photos` BEGIN INSERT INTO `photos_fts`(`docid`, $cols) VALUES (NEW.`rowid`, $newCols); END")
+                val c = database.query("SELECT COUNT(*) FROM photos")
+                c.moveToFirst()
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 3->4 COMPLETED: ${c.getInt(0)} rows, faces/persons tables created, FTS rebuilt with personNames =====")
+                c.close()
+            }
+        }
+
         fun getInstance(context: Context): PhotoDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -110,7 +151,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                     PhotoDatabase::class.java,
                     "photo_search.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             com.photosearch.utils.AppLogger.i("PhotoDatabase", "DB_OPEN_OK version=${db.version}")

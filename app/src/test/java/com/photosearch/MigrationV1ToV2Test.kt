@@ -66,7 +66,7 @@ class MigrationV1ToV2Test {
         dao.insertPhoto(p.copy(locationTags = "London/런던", landmarkTags = "Eiffel Tower/에펠탑", indexedAt = 5L))
         assertEquals(1, dao.searchPhotos("Eiffel").first().size)       // new FTS columns + recreated triggers
         assertEquals(1, dao.searchPhotos("London").first().size)
-        assertTrue(db.openHelper.writableDatabase.version == 3)
+        assertTrue(db.openHelper.writableDatabase.version == 4)
         assertEquals(0, dao.getRescannedCount().first())              // nothing had tags yet, whole queue still pending
         assertEquals(300, dao.getUrisNeedingRescan().size)
         db.close()

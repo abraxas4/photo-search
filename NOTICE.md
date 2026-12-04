@@ -24,6 +24,23 @@ Source: https://www.kaggle.com/models/google/landmarks
 License: Apache License 2.0
 https://www.apache.org/licenses/LICENSE-2.0
 
+## MobileFaceNet (face embeddings)
+
+File: `app/src/main/assets/face_models/mobilefacenet.tflite`
+SHA-256: 3b6c938672daa5e86a0c30bdf2afb46a9e25716bf81ae615679c1afb1fca44b2
+
+Source: https://github.com/sirius-ai/MobileFaceNet_TF (Apache License 2.0);
+file downloaded from https://raw.githubusercontent.com/dangnh0611/MobileFaceNet_TF/master/arch/pretrained_model/MobileFaceNet_TFLite/MobileFaceNet.tflite
+(Apache-2.0 fork of the same project).
+License: Apache License 2.0
+https://www.apache.org/licenses/LICENSE-2.0
+Note: the weights were trained on MS1M (InsightFace dataset zoo), a research face dataset.
+
+## ML Kit face detection
+
+Bundled model from `com.google.mlkit:face-detection` (Google ML Kit terms:
+https://developers.google.com/ml-kit/terms). Runs fully on the device.
+
 ## YOLO11
 
 File: `app/src/main/assets/yolo11n.tflite`

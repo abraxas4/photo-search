@@ -62,6 +62,19 @@ fun LogsScreen(onBackClick: () -> Unit) {
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
         ) {
+            // Limits & thresholds (approved and provisional), so the user can see every rule in effect
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Limits & thresholds", style = MaterialTheme.typography.titleMedium)
+                    com.photosearch.utils.Limits.lines().forEach { line ->
+                        Text("• $line", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
             // Crash Log Section
             Card(
                 modifier = Modifier
