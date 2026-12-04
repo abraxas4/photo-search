@@ -272,18 +272,29 @@ class FaceIndex private constructor(private val context: Context) {
         dao.getFacesForPerson(targetId).forEach { f -> FaceClustering.fromBytes(f.embedding).forEachIndexed { i, v -> tgtSum[i] += v } }
         val moves = ArrayList<Move>()
         moves.add(Move(faceId, picked.photoUri, FaceClustering.cosine(pickedE, srcSum), FaceClustering.cosine(pickedE, tgtSum), true))
+        val targetCount = dao.countFacesForPerson(targetId)
+        var confirmedKept = 0; var closerToSource = 0; var belowGate = 0
         for (f in source) {
-            if (f.id == faceId || f.confirmed == 1) continue
+            if (f.id == faceId) continue
+            if (f.confirmed == 1) { confirmedKept++; continue }
             val e = FaceClustering.fromBytes(f.embedding)
             val s = FaceClustering.cosine(e, srcSum)
             val t = FaceClustering.cosine(e, tgtSum)
-            if (t <= s) continue
+            if (t <= s) {
+                closerToSource++
+                AppLogger.d("FaceIndex", "FACE_REASSIGN_KEEP: face ${f.id} closer to source: sim_source=${"%.3f".format(s)} >= sim_target=${"%.3f".format(t)}")
+                continue
+            }
             if (t < FaceConfig.FACE_AUTO_ASSIGN_SIM) {
+                belowGate++
                 AppLogger.i("FaceIndex", "FACE_REASSIGN_SKIP: face ${f.id} closer to target $targetId but sim_target=${"%.3f".format(t)} < FACE_AUTO_ASSIGN_SIM ${FaceConfig.FACE_AUTO_ASSIGN_SIM} (sim_source=${"%.3f".format(s)}); stays in person $sourceId")
                 continue
             }
             moves.add(Move(f.id, f.photoUri, s, t, false))
         }
+        AppLogger.i("FaceIndex", "FACE_REASSIGN_PLAN: picked face $faceId, source $sourceId has ${source.size} faces, target $targetId has $targetCount faces (+ picked); " +
+            "picked sim_source=${"%.3f".format(moves[0].simSource)} sim_target=${"%.3f".format(moves[0].simTarget)}; others: ${moves.size - 1} move along, " +
+            "$closerToSource closer to source (FACE_REASSIGN_KEEP, debug), $belowGate below ${FaceConfig.FACE_AUTO_ASSIGN_SIM} (FACE_REASSIGN_SKIP), $confirmedKept user-confirmed")
         MovePlan(faceId, sourceId, targetId, moves)
     }
 
