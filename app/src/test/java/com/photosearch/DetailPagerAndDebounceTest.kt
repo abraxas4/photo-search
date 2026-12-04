@@ -56,3 +56,13 @@ class DetailPagerAndDebounceTest {
         assertEquals(listOf(22, 8), coalesced)
     }
 }
+
+class PeoplePickerTest {
+    @Test
+    fun namedOnlySortedGanada() {
+        fun p(id: Long, n: String?) = com.photosearch.data.PersonSummary(id, n, 1, 1, id)
+        val all = listOf(p(1, "문준"), p(2, null), p(3, "다미"), p(4, "동휘"), p(5, ""), p(6, "가람"), p(7, "길동"))
+        val r = com.photosearch.ui.PeoplePicker.namedSorted(all, excludeId = 7)
+        assertEquals(listOf("가람", "다미", "동휘", "문준"), r.map { it.name })
+    }
+}

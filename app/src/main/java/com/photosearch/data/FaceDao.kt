@@ -59,12 +59,12 @@ interface FaceDao {
     @Query("DELETE FROM persons WHERE name IS NULL AND id NOT IN (SELECT DISTINCT personId FROM faces)")
     suspend fun deleteEmptyUnnamedPersons(): Int
 
-    /** People screen: biggest first (by number of photos). */
+    /** People screen: named people first, then unnamed; inside each group biggest first (by number of photos). */
     @Query("""
         SELECT p.id AS id, p.name AS name, COUNT(DISTINCT f.photoUri) AS photoCount, COUNT(f.id) AS faceCount, MIN(f.id) AS coverFaceId
         FROM persons p JOIN faces f ON f.personId = p.id
         GROUP BY p.id
-        ORDER BY photoCount DESC, faceCount DESC, p.id
+        ORDER BY (p.name IS NULL OR p.name = '') ASC, photoCount DESC, faceCount DESC, p.id
     """)
     fun observePeople(): Flow<List<PersonSummary>>
 

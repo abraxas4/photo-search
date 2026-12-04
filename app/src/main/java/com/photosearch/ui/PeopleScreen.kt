@@ -53,6 +53,15 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         try { done(faces.rename(personId, name)) } catch (e: Exception) { AppLogger.e("People", "rename failed", e) }
     }
 
+    /** Unnamed cluster -> an existing person picked from the list (same result as typing that name). */
+    fun assignTo(from: Long, into: PersonSummary, done: (Long) -> Unit = {}) = viewModelScope.launch {
+        try {
+            AppLogger.i("People", "PERSON_ASSIGN_PICK: cluster $from assigned to existing person ${into.id} '${into.name}' from the name list")
+            faces.merge(from, into.id)
+            done(into.id)
+        } catch (e: Exception) { AppLogger.e("People", "assign failed", e) }
+    }
+
     fun merge(from: Long, into: Long) = viewModelScope.launch {
         try { faces.merge(from, into) } catch (e: Exception) { AppLogger.e("People", "merge failed", e) }
     }
@@ -62,6 +71,15 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun face(id: Long) = faces.face(id)
+}
+
+/** Existing named people for the "pick a name" list: unnamed excluded, sorted 가나다 (Korean collation). */
+object PeoplePicker {
+    fun namedSorted(all: List<PersonSummary>, excludeId: Long): List<PersonSummary> {
+        val collator = java.text.Collator.getInstance(java.util.Locale.KOREAN)
+        return all.filter { it.id != excludeId && !it.name.isNullOrBlank() }
+            .sortedWith { a, b -> collator.compare(a.name!!, b.name!!) }
+    }
 }
 
 /** Face thumbnails cut from the photo itself (no crops are stored in the DB). */
@@ -198,18 +216,50 @@ fun PersonDetailScreen(
     }
 
     if (askName) {
+        // New name: empty field with a gray "길동" hint. Unnamed cluster: existing names can also be picked.
         var text by remember { mutableStateOf(person.name ?: "") }
+        val choices = remember(all, person.id) { if (person.name == null) PeoplePicker.namedSorted(all, person.id) else emptyList() }
+        var picked by remember { mutableStateOf<PersonSummary?>(null) }
         AlertDialog(
             onDismissRequest = { askName = false },
             icon = { FaceThumb(person.coverFaceId, vm, 96.dp) },
             title = { Text("이 사람은 누구예요?") },
             text = {
                 Column {
-                    OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, placeholder = { Text("예: 동휘") })
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it; if (it.isNotEmpty()) picked = null },
+                        singleLine = true,
+                        placeholder = { Text("길동", color = androidx.compose.ui.graphics.Color.Gray) }
+                    )
                     Text("이미 있는 이름을 쓰면 같은 사람으로 합쳐져요.", style = MaterialTheme.typography.bodySmall)
+                    if (choices.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("또는 이미 있는 사람 고르기", style = MaterialTheme.typography.titleSmall)
+                        LazyColumn(Modifier.heightIn(max = 260.dp)) {
+                            items(choices, key = { it.id }) { c ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { picked = c; text = "" },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = picked?.id == c.id, onClick = { picked = c; text = "" })
+                                    FaceThumb(c.coverFaceId, vm, 32.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("${c.name} · 사진 ${c.photoCount}장")
+                                }
+                            }
+                        }
+                    }
                 }
             },
-            confirmButton = { TextButton(onClick = { askName = false; vm.rename(person.id, text) { onIdChanged(it) } }) { Text("저장") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    askName = false
+                    val p = picked
+                    if (p != null) vm.assignTo(person.id, p) { onIdChanged(it) }
+                    else vm.rename(person.id, text) { onIdChanged(it) }
+                }) { Text("저장") }
+            },
             dismissButton = { TextButton(onClick = { askName = false }) { Text("나중에") } }
         )
     }

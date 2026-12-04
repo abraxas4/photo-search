@@ -96,6 +96,18 @@ class MigrationV3ToV4Test {
         assertEquals("biggest first", a, people.first().id)
         assertEquals(6, people.first().photoCount)
         assertTrue(people.none { it.id == b || it.id == c })
+
+        // An unnamed cluster with MORE photos still sorts below every named person
+        val big = faces.insertPerson(PersonEntity(createdAt = 1))
+        for (i in 10..19) faces.insertFace(FaceEntity(photoUri = "content://media/$i", boxLeft = 0f, boxTop = 0f, boxRight = .5f, boxBottom = .5f, embedding = FaceClustering.toBytes(emb(9)), personId = big, createdAt = 1))
+        val d = faces.insertPerson(PersonEntity(createdAt = 1))
+        faces.insertFace(FaceEntity(photoUri = "content://media/30", boxLeft = 0f, boxTop = 0f, boxRight = .5f, boxBottom = .5f, embedding = FaceClustering.toBytes(emb(8)), personId = d, createdAt = 1))
+        fi.rename(d, "문준")
+        val ordered = faces.observePeople().first()
+        // named (biggest first), then unnamed (biggest first; the 1-photo cluster from "빼기" is last)
+        assertEquals(listOf(a, d, big), ordered.take(3).map { it.id })
+        assertEquals(listOf("동휘", "문준", null, null), ordered.map { it.name })
+        assertEquals(listOf(6, 1, 10, 1), ordered.map { it.photoCount })
         db.close()
     }
 }
