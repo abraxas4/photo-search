@@ -58,6 +58,7 @@ object AppLogger {
         writeLog("E", tag, message + if (throwable != null) "\n${getStackTrace(throwable)}" else "")
     }
     
+    @Synchronized
     private fun writeLog(level: String, tag: String, message: String) {
         try {
             val file = logFile ?: return
@@ -137,6 +138,16 @@ object AppLogger {
         }
     }
     
+    fun logFileSize(): Long = logFile?.takeIf { it.exists() }?.length() ?: 0L
+
+    /** Streams the complete log file (no size cap here) into [w]. */
+    @Synchronized
+    fun copyLogTo(w: java.io.Writer) {
+        val f = logFile
+        if (f == null || !f.exists()) { w.write("No logs available\n"); return }
+        f.bufferedReader().use { it.copyTo(w) }
+    }
+
     fun getLogsDirectory(context: Context): File {
         return File(context.filesDir, "logs")
     }

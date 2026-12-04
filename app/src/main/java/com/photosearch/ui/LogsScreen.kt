@@ -25,6 +25,9 @@ fun LogsScreen(onBackClick: () -> Unit) {
     
     var crashContent by remember { mutableStateOf("Loading...") }
     var logContent by remember { mutableStateOf("Loading...") }
+    var category by remember { mutableStateOf(com.photosearch.utils.LogFilter.Category.ALL) }
+    // Filtered view of the full log file (the file itself is untouched)
+    val filtered = remember(logContent, category) { com.photosearch.utils.LogFilter.filter(logContent, category) }
     
     LaunchedEffect(Unit) {
         crashContent = AppLogger.getCrashContent()
@@ -41,15 +44,7 @@ fun LogsScreen(onBackClick: () -> Unit) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        val shareText = "=== CRASH LOG ===\n$crashContent\n\n=== APP LOG ===\n$logContent"
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, shareText)
-                            putExtra(Intent.EXTRA_SUBJECT, "Photo Search Logs")
-                        }
-                        context.startActivity(Intent.createChooser(intent, "Share Logs"))
-                    }) {
+                    IconButton(onClick = { com.photosearch.utils.LogShare.share(context) }) {
                         Icon(Icons.Default.Share, contentDescription = "Share")
                     }
                 }
@@ -131,16 +126,33 @@ fun LogsScreen(onBackClick: () -> Unit) {
                             style = MaterialTheme.typography.titleMedium
                         )
                         TextButton(onClick = {
-                            clipboardManager.setText(AnnotatedString(logContent))
+                            // Copy = the filtered view, all matching entries (not only the ones shown)
+                            try {
+                                clipboardManager.setText(AnnotatedString(filtered.joinToString("\n")))
+                                android.widget.Toast.makeText(context, "${category.label}: ${filtered.size}개 복사", android.widget.Toast.LENGTH_SHORT).show()
+                            } catch (t: Throwable) {
+                                // very large text can exceed the clipboard's Binder limit; Share sends the file instead
+                                AppLogger.e("LogsScreen", "LOG_COPY_FAILED: ${category.label} ${filtered.size} entries: ${t.javaClass.simpleName}: ${t.message}", t)
+                                android.widget.Toast.makeText(context, "복사 실패 (너무 큼) - 공유 버튼을 쓰세요", android.widget.Toast.LENGTH_LONG).show()
+                            }
                         }) {
                             Text("Copy")
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.photosearch.utils.LogFilter.Category.values().forEach { c ->
+                            FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c.label) })
+                        }
+                    }
+                    Text(
+                        text = "${filtered.size} entries" + if (filtered.size > 100) " (last 100 shown; Copy/Share include all)" else "",
+                        style = MaterialTheme.typography.labelSmall
+                    )
                     
                     Spacer(Modifier.height(8.dp))
                     
                     Text(
-                        text = logContent.lines().takeLast(100).joinToString("\n"),
+                        text = filtered.takeLast(100).joinToString("\n"),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.fillMaxWidth()

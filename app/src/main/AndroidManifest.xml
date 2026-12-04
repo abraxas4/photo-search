@@ -59,6 +59,17 @@
                 android:value="androidx.startup" />
         </provider>
 
+        <!-- v1.0.12: share the log file from App Logs as a content:// attachment -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.logs"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- WorkManager's SystemForegroundService for foreground workers -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

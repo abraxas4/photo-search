@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- v1.0.12: log snapshots shared from App Logs (cacheDir/shared_logs only) -->
+    <cache-path name="shared_logs" path="shared_logs/" />
+</paths>

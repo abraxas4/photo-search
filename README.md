@@ -7,7 +7,7 @@ An Android app that searches the photos on the phone. Optical character recognit
 There is no `INTERNET` permission. The app does not upload photos.
 
 Package: `io.github.abraxas4.photosearch`  
-Current version: 1.0.11 (versionCode 12)
+Current version: 1.0.12 (versionCode 13)
 
 ## What it does
 
@@ -15,6 +15,7 @@ Current version: 1.0.11 (versionCode 12)
 - **Object tags** from a bundled YOLOv11 nano model.
 - **Place and date tags** from EXIF, with offline reverse geocoding (GeoNames-derived city and landmark lists packed in the APK).
 - **Landmark tags** are the union of two sources: nearby named places from GPS (within 2 km), and a photo-content classifier (Google's on-device landmark models) when the top score is at least 0.9. Either side is enough for a tag to be stored.
+- **App Logs**: Share sends the complete log file (plus crash log and limits) as an attachment via FileProvider; failures are logged `LOG_SHARE_FAILED` and shown as a toast. Filter chips All / Faces / Indexing / Errors filter the view (the log file is untouched); Copy copies the filtered entries.
 - **Country aliases** (offline table, `tools/country_aliases/`): place tags also carry the country's ISO codes, common English names and Korean names, e.g. `uk`, `gb`, `gbr`, `britain`, `영국` (and England/Scotland/Wales/Northern Ireland by location), `us`, `usa`, `america`, `미국`. Already indexed photos get them once in the background from their stored place (no re-index), logged `COUNTRY_ALIAS_APPLIED`.
 - **People** (on-device only): ML Kit face detection (bundled model), 4-point alignment to 112x112, MobileFaceNet embeddings (128-d), incremental clustering by cosine similarity. The People screen lists clusters biggest first; name one ("이 사람은 누구예요?") and the name becomes searchable. Clusters can be merged (also by giving two clusters the same name), renamed, and a wrong face can be removed. New faces close to a named person get that name automatically. Face match threshold is 0.60 cosine (approved in 1.0.11; 0.55 in 1.0.10), see `faces/FaceConfig.kt` and `tools/face_threshold/`. Saving a name also pulls in unnamed clusters that match that person at the same threshold (logged `PERSON_AUTO_MERGE`). Tapping a face lets you move it to another person: faces in the same person that are closer to the target than to the rest of their current person and at least 0.60 similar to the target come along (others logged `FACE_REASSIGN_SKIP`), after a preview where you can tap faces to leave them out (`FACE_REASSIGN_EXCLUDED`); the picked face and left-out faces are marked user-confirmed, and automatic steps (auto-assign, auto-merge, Index Now for the same detection) never move confirmed faces. Index Now re-clusters unnamed faces from scratch while named people keep their names and act as anchors.
 - **Index Now** = full re-index of every photo (OCR, objects, place/date, landmarks, faces), resumable after a kill; new photos are still indexed automatically.
