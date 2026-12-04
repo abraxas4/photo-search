@@ -25,8 +25,14 @@ interface FaceDao {
     @Query("SELECT * FROM faces WHERE id = :id")
     suspend fun getFace(id: Long): FaceEntity?
 
-    @Query("SELECT id, personId, embedding FROM faces")
+    @Query("SELECT f.id AS id, f.personId AS personId, f.embedding AS embedding, f.confirmed AS confirmed, COALESCE(p.indexGen, 0) AS photoGen FROM faces f LEFT JOIN photos p ON p.contentUri = f.photoUri")
     suspend fun getAllFaceEmbeddings(): List<FaceEmbeddingRow>
+
+    @Query("UPDATE faces SET confirmed = 1 WHERE id = :faceId")
+    suspend fun setConfirmed(faceId: Long)
+
+    @Query("SELECT COUNT(*) FROM faces WHERE personId = :personId")
+    suspend fun countFacesForPerson(personId: Long): Int
 
     @Query("DELETE FROM faces WHERE id IN (:ids)")
     suspend fun deleteFaces(ids: List<Long>)
@@ -90,5 +96,7 @@ interface FaceDao {
 data class FaceEmbeddingRow(
     val id: Long,
     val personId: Long,
-    val embedding: ByteArray
+    val embedding: ByteArray,
+    val confirmed: Int,
+    val photoGen: Int
 )

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class PhotoDatabase : RoomDatabase() {
@@ -144,6 +144,18 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+        /** v1.0.10: faces.confirmed (faces the user placed by hand; auto steps never move them). */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 4->5 STARTED =====")
+                database.execSQL("ALTER TABLE faces ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0")
+                val c = database.query("SELECT COUNT(*) FROM faces")
+                c.moveToFirst()
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 4->5 COMPLETED: ${c.getInt(0)} faces (none marked confirmed: earlier versions did not record hand-placed faces) =====")
+                c.close()
+            }
+        }
+
         fun getInstance(context: Context): PhotoDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -151,7 +163,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                     PhotoDatabase::class.java,
                     "photo_search.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             com.photosearch.utils.AppLogger.i("PhotoDatabase", "DB_OPEN_OK version=${db.version}")

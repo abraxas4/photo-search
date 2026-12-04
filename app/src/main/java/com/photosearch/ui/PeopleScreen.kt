@@ -57,7 +57,7 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     fun assignTo(from: Long, into: PersonSummary, done: (Long) -> Unit = {}) = viewModelScope.launch {
         try {
             AppLogger.i("People", "PERSON_ASSIGN_PICK: cluster $from assigned to existing person ${into.id} '${into.name}' from the name list")
-            faces.merge(from, into.id)
+            faces.merge(from, into.id, autoMergeAfter = true)
             done(into.id)
         } catch (e: Exception) { AppLogger.e("People", "assign failed", e) }
     }
@@ -71,10 +71,20 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun face(id: Long) = faces.face(id)
+
+    suspend fun planMove(faceId: Long, targetId: Long) = faces.planMove(faceId, targetId)
+
+    fun applyMove(plan: FaceIndex.MovePlan, done: () -> Unit) = viewModelScope.launch {
+        try { faces.applyMove(plan); done() } catch (e: Exception) { AppLogger.e("People", "move failed", e) }
+    }
 }
 
 /** Existing named people for the "pick a name" list: unnamed excluded, sorted 가나다 (Korean collation). */
 object PeoplePicker {
+    /** Move targets: named people 가나다, then unnamed clusters (biggest first, the list order). */
+    fun moveTargets(all: List<PersonSummary>, excludeId: Long): List<PersonSummary> =
+        namedSorted(all, excludeId) + all.filter { it.id != excludeId && it.name.isNullOrBlank() }
+
     fun namedSorted(all: List<PersonSummary>, excludeId: Long): List<PersonSummary> {
         val collator = java.text.Collator.getInstance(java.util.Locale.KOREAN)
         return all.filter { it.id != excludeId && !it.name.isNullOrBlank() }
@@ -129,16 +139,21 @@ fun FaceThumb(faceId: Long, vm: PeopleViewModel, size: androidx.compose.ui.unit.
 fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     val people by vm.people.collectAsState()
     var openPerson by remember { mutableStateOf<Long?>(null) }
+    // Kept while a person is open, so coming back keeps the list where it was
+    val listState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val notify: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
 
     openPerson?.let { pid ->
         val summary = people.firstOrNull { it.id == pid }
         if (summary == null) { LaunchedEffect(pid) { openPerson = null } } else {
-            PersonDetailScreen(summary, people, vm, onBack = { openPerson = null }, onIdChanged = { openPerson = it })
+            PersonDetailScreen(summary, people, vm, snackbar, notify, onBack = { openPerson = null })
             return
         }
     }
 
-    Scaffold(topBar = {
+    Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = {
         TopAppBar(
             title = { Text("People (${people.size})") },
             navigationIcon = { IconButton(onClick = onBackClick) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") } }
@@ -151,6 +166,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(104.dp),
+                state = listState,
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentPadding = PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -179,16 +195,24 @@ fun PersonDetailScreen(
     person: PersonSummary,
     all: List<PersonSummary>,
     vm: PeopleViewModel,
-    onBack: () -> Unit,
-    onIdChanged: (Long) -> Unit
+    snackbar: SnackbarHostState,
+    notify: (String) -> Unit,
+    onBack: () -> Unit
 ) {
+    // After naming/merging this cluster into someone else it no longer exists: go back to the list (scroll kept),
+    // never into the target person's screen.
+    val afterAssign: (Long, String) -> Unit = { newId, msg -> notify(msg); if (newId != person.id) onBack() }
+    val faceGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    var moveFace by remember { mutableStateOf<FaceEntity?>(null) }
+    var plan by remember { mutableStateOf<FaceIndex.MovePlan?>(null) }
     val faces by remember(person.id) { vm.facesOf(person.id) }.collectAsState(initial = emptyList())
     // Unnamed person: ask right away, like Google Photos
     var askName by remember(person.id) { mutableStateOf(person.name == null) }
     var pickMerge by remember { mutableStateOf(false) }
     var faceAction by remember { mutableStateOf<FaceEntity?>(null) }
 
-    Scaffold(topBar = {
+    Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = {
         TopAppBar(
             title = { Text(person.name ?: "이름 없음") },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") } },
@@ -206,8 +230,8 @@ fun PersonDetailScreen(
                     }
                 }
             }
-            Text("잘못 들어간 얼굴은 눌러서 빼세요.", style = MaterialTheme.typography.bodySmall)
-            LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("잘못 들어간 얼굴은 눌러서 다른 사람으로 옮기거나 빼세요.", style = MaterialTheme.typography.bodySmall)
+            LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), state = faceGrid, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(faces, key = { it.id }) { f ->
                     Box(Modifier.clickable { faceAction = f }) { FaceThumb(f.id, vm, 76.dp, f) }
                 }
@@ -256,8 +280,8 @@ fun PersonDetailScreen(
                 TextButton(onClick = {
                     askName = false
                     val p = picked
-                    if (p != null) vm.assignTo(person.id, p) { onIdChanged(it) }
-                    else vm.rename(person.id, text) { onIdChanged(it) }
+                    if (p != null) vm.assignTo(person.id, p) { afterAssign(it, "${p.name}(으)로 합침") }
+                    else { val n = text.trim(); vm.rename(person.id, text) { afterAssign(it, if (n.isEmpty()) "이름 지움" else "'$n' 저장") } }
                 }) { Text("저장") }
             },
             dismissButton = { TextButton(onClick = { askName = false }) { Text("나중에") } }
@@ -275,8 +299,8 @@ fun PersonDetailScreen(
                             Modifier.fillMaxWidth().clickable {
                                 pickMerge = false
                                 // keep the named one as the target
-                                if (person.name != null && other.name == null) vm.merge(other.id, person.id)
-                                else { vm.merge(person.id, other.id); onIdChanged(other.id) }
+                                if (person.name != null && other.name == null) { vm.merge(other.id, person.id); notify("합침") }
+                                else { vm.merge(person.id, other.id); afterAssign(other.id, "${other.name ?: "이름 없음"}(으)로 합침") }
                             }.padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -295,10 +319,67 @@ fun PersonDetailScreen(
         AlertDialog(
             onDismissRequest = { faceAction = null },
             icon = { FaceThumb(f.id, vm, 96.dp, f) },
-            title = { Text("이 얼굴을 ${person.name ?: "이 사람"}에서 뺄까요?") },
-            text = { Text("빼낸 얼굴은 따로 '이름 없음' 사람이 돼요.") },
-            confirmButton = { TextButton(onClick = { faceAction = null; vm.removeFace(f.id) }) { Text("빼기") } },
+            title = { Text("이 얼굴을 어떻게 할까요?") },
+            text = { Text("다른 사람으로 옮기면 비슷한 얼굴도 같이 옮길지 먼저 보여드려요. '빼기'는 따로 '이름 없음' 사람으로 떼어내요.") },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { faceAction = null; moveFace = f }) { Text("다른 사람으로 옮기기") }
+                    TextButton(onClick = { faceAction = null; vm.removeFace(f.id); notify("뺐어요") }) { Text("빼기") }
+                }
+            },
             dismissButton = { TextButton(onClick = { faceAction = null }) { Text("취소") } }
+        )
+    }
+
+    moveFace?.let { f ->
+        val targets = remember(all, person.id) { PeoplePicker.moveTargets(all, person.id) }
+        AlertDialog(
+            onDismissRequest = { moveFace = null },
+            icon = { FaceThumb(f.id, vm, 72.dp, f) },
+            title = { Text("누구로 옮길까요?") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(targets, key = { it.id }) { t ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                moveFace = null
+                                scope.launch { plan = vm.planMove(f.id, t.id) }
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FaceThumb(t.coverFaceId, vm, 40.dp)
+                            Text("${t.name ?: "이름 없음"} · 사진 ${t.photoCount}장")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { moveFace = null }) { Text("취소") } }
+        )
+    }
+
+    plan?.let { pl ->
+        val targetName = all.firstOrNull { it.id == pl.targetId }?.name ?: "이름 없음"
+        AlertDialog(
+            onDismissRequest = { plan = null },
+            title = { Text("${pl.photoCount}장이 같이 옮겨집니다") },
+            text = {
+                Column {
+                    Text("${person.name ?: "이름 없음"} → $targetName: 고른 얼굴 1개 + 더 닮은 얼굴 ${pl.moves.size - 1}개 (사진 ${pl.photoCount}장)")
+                    Spacer(Modifier.height(8.dp))
+                    LazyVerticalGrid(columns = GridCells.Adaptive(56.dp), modifier = Modifier.heightIn(max = 300.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(pl.moves, key = { it.faceId }) { m -> FaceThumb(m.faceId, vm, 52.dp) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    plan = null
+                    vm.applyMove(pl) { notify("${targetName}로 ${pl.photoCount}장 옮김") }
+                }) { Text("옮기기") }
+            },
+            dismissButton = { TextButton(onClick = { plan = null }) { Text("취소") } }
         )
     }
 }

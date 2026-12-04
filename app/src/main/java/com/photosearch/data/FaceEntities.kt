@@ -22,7 +22,9 @@ data class FaceEntity(
     val boxBottom: Float,
     @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val embedding: ByteArray,
     val personId: Long,
-    val createdAt: Long
+    val createdAt: Long,
+    /** 1 = the user put this face on its person by hand (moved it / removed it); auto steps never move it. */
+    val confirmed: Int = 0
 )
 
 /** A cluster of faces = one person. name is null until the user names it. */

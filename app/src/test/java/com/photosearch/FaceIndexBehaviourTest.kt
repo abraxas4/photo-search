@@ -1,0 +1,149 @@
+package com.photosearch
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.photosearch.data.FaceEntity
+import com.photosearch.data.PersonEntity
+import com.photosearch.data.PhotoDatabase
+import com.photosearch.data.PhotoEntity
+import com.photosearch.faces.DetectedFace
+import com.photosearch.faces.FaceClustering
+import com.photosearch.faces.FaceConfig
+import com.photosearch.faces.FaceIndex
+import com.photosearch.utils.IndexPrefs
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.Random
+
+/** Look-alike father/son (문준/동휘): Index Now re-clustering, face move with preview, auto-merge after naming. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class FaceIndexBehaviourTest {
+    private val rnd = Random(3)
+    private lateinit var ctx: Context
+    private lateinit var db: PhotoDatabase
+    private lateinit var fi: FaceIndex
+
+    @Before
+    fun setUp() {
+        for ((cls, field) in listOf(PhotoDatabase::class.java to "INSTANCE", FaceIndex::class.java to "instance")) {
+            val f = cls.getDeclaredField(field); f.isAccessible = true
+            (f.get(null) as? PhotoDatabase)?.close(); f.set(null, null)
+        }
+        ctx = ApplicationProvider.getApplicationContext()
+        ctx.getDatabasePath("photo_search.db").delete()
+        ctx.getSharedPreferences("indexing", Context.MODE_PRIVATE).edit().clear().commit()
+        IndexPrefs.targetGen(ctx)
+        db = PhotoDatabase.getInstance(ctx)
+        fi = FaceIndex.get(ctx)
+    }
+
+    private fun unit() = FaceClustering.l2normalize(FloatArray(128) { rnd.nextGaussian().toFloat() })
+    private fun mix(a: FloatArray, b: FloatArray, wa: Float, wb: Float) = FaceClustering.l2normalize(FloatArray(128) { wa * a[it] + wb * b[it] })
+    private fun around(c: FloatArray, noise: Float = 0.35f) = mix(c, unit(), 1f, noise)
+
+    private val M = unit()                              // 문준
+    private val D = mix(M, unit(), 0.75f, 0.66f)        // 동휘: look-alike (cos(M, D) ~ 0.75)
+
+    private suspend fun photo(uri: String, gen: Int = 0) = db.photoDao().insertPhoto(
+        PhotoEntity(contentUri = uri, dateModified = 1, size = 1, ocrText = "", phoneNumbers = "[]", tags = "[]", isBusinessCard = false, indexedAt = 1, indexGen = gen))
+
+    private suspend fun face(uri: String, e: FloatArray, person: Long, confirmed: Int = 0): Long {
+        photo(uri)
+        return db.faceDao().insertFace(FaceEntity(photoUri = uri, boxLeft = .1f, boxTop = .1f, boxRight = .4f, boxBottom = .4f,
+            embedding = FaceClustering.toBytes(e), personId = person, createdAt = 1, confirmed = confirmed))
+    }
+
+    private suspend fun person(name: String?) = db.faceDao().insertPerson(PersonEntity(name = name, createdAt = 1))
+
+    @Test
+    fun thresholdsAreTheApprovedValues() {
+        assertEquals(0.55f, FaceConfig.FACE_CLUSTER_SIM)
+        assertEquals(0.55f, FaceConfig.FACE_AUTO_ASSIGN_SIM)
+    }
+
+    @Test
+    fun indexNowReclustersUnnamedAndNamedPeopleKeepTheirFaces() = runBlocking {
+        val faces = db.faceDao()
+        val munjun = person("문준"); val dongwi = person("동휘"); val unnamed = person(null)
+        val mFaces = (0..2).map { around(M) }
+        mFaces.forEachIndexed { i, e -> face("m$i", e, munjun) }
+        val wrong = (0..1).map { around(D) }                 // 동휘 faces wrongly under 문준 (v1.0.9 at 0.50)
+        wrong.forEachIndexed { i, e -> face("w$i", e, munjun) }
+        (0..2).forEach { face("d$it", around(D), dongwi) }
+        val other = unit()                                    // somebody else, old unnamed cluster
+        val x0 = around(other); val x1 = around(other)
+        face("x0", x0, unnamed); face("x1", x1, unnamed)
+
+        IndexPrefs.requestFullReindex(ctx, 0)                 // Index Now -> gen 1
+
+        // re-detected wrong face (same embedding) now goes to 동휘 (closer), not back to 문준
+        fi.assignFaces("w0", listOf(DetectedFace(.1f, .1f, .4f, .4f, wrong[0], true)))
+        assertEquals(dongwi, faces.getFacesForPhoto("w0").single().personId)
+        // a real 문준 face stays 문준
+        fi.assignFaces("m0", listOf(DetectedFace(.1f, .1f, .4f, .4f, mFaces[0], true)))
+        assertEquals(munjun, faces.getFacesForPhoto("m0").single().personId)
+        // old unnamed cluster is not used as evidence: the face starts a fresh cluster, the next one joins it
+        fi.assignFaces("x0", listOf(DetectedFace(.1f, .1f, .4f, .4f, x0, true)))
+        val fresh = faces.getFacesForPhoto("x0").single().personId
+        assertNotEquals(unnamed, fresh)
+        fi.assignFaces("x1", listOf(DetectedFace(.1f, .1f, .4f, .4f, x1, true)))
+        assertEquals(fresh, faces.getFacesForPhoto("x1").single().personId)
+        assertEquals(null, faces.getPerson(unnamed))          // old unnamed cluster emptied and removed
+        assertEquals("문준", faces.getPerson(munjun)!!.name)   // names survive
+        assertEquals("동휘", faces.getPerson(dongwi)!!.name)
+    }
+
+    @Test
+    fun moveOneFaceMovesTheLookAlikesAfterPreviewAndConfirmsThePickedFace() = runBlocking {
+        val faces = db.faceDao()
+        val munjun = person("문준"); val dongwi = person("동휘")
+        (0..3).forEach { face("m$it", around(M), munjun) }
+        val wrongIds = (0..2).map { face("w$it", around(D), munjun) }
+        face("d0", around(D), dongwi)
+
+        val plan = fi.planMove(wrongIds[0], dongwi)!!
+        assertEquals(wrongIds.toSet(), plan.moves.map { it.faceId }.toSet())   // the other 동휘 faces come along, 문준 faces stay
+        assertTrue(plan.moves.filter { !it.picked }.all { it.simTarget > it.simSource })
+        assertEquals(3, plan.photoCount)
+        assertEquals(7, faces.getFacesForPerson(munjun).size)                   // preview changes nothing
+
+        fi.applyMove(plan)
+        assertEquals(4, faces.getFacesForPerson(munjun).size)
+        assertEquals(4, faces.getFacesForPerson(dongwi).size)
+        assertEquals(1, faces.getFace(wrongIds[0])!!.confirmed)                 // picked by the user
+        assertEquals(0, faces.getFace(wrongIds[1])!!.confirmed)
+        assertEquals(3, db.photoDao().searchPhotos("동휘").first().count { it.contentUri.startsWith("w") })
+
+        // a confirmed face never moves along with a later move
+        val back = fi.planMove(wrongIds[1], munjun)!!
+        assertTrue(back.moves.none { it.faceId == wrongIds[0] })
+    }
+
+    @Test
+    fun savingANamePullsInMatchingUnnamedClustersButNotStrangersOrConfirmedFaces() = runBlocking {
+        val faces = db.faceDao()
+        val dongwi = person(null)
+        (0..2).forEach { face("a$it", around(D), dongwi) }
+        val c1 = person(null); (0..1).forEach { face("b$it", around(D), c1) }
+        val confirmedInC1 = face("b9", around(D), c1, confirmed = 1)
+        val stranger = person(null); (0..1).forEach { face("s$it", around(unit()), stranger) }
+
+        fi.rename(dongwi, "동휘")
+        val merged = fi.autoMergeInto(dongwi)     // also runs in the background after rename; whichever runs first does the work
+        assertTrue(merged >= 0)
+        Thread.sleep(300)
+        assertEquals(5, faces.getFacesForPerson(dongwi).size)
+        assertEquals(c1, faces.getFace(confirmedInC1)!!.personId)                // user-confirmed face stays
+        assertEquals(2, faces.getFacesForPerson(stranger).size)
+        assertEquals(5, db.photoDao().searchPhotos("동휘").first().size)
+    }
+}

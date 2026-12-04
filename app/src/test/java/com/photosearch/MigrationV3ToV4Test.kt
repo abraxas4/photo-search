@@ -69,7 +69,7 @@ class MigrationV3ToV4Test {
         assertEquals(50, dao.searchPhotos("receipt").first().size)          // old FTS content searchable
         assertEquals(10, dao.searchPhotos("Seoul").first().size)
         assertEquals(50, dao.getUrisBelowGen(1).size)                       // full re-index queue = all photos
-        assertEquals(4, db.openHelper.writableDatabase.version)
+        assertEquals(5, db.openHelper.writableDatabase.version)
 
         // two clusters of the same child (e.g. different ages) in photos 0..2 and 3..4, one other person in 5
         val a = faces.insertPerson(PersonEntity(createdAt = 1))
