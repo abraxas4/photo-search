@@ -38,6 +38,9 @@ class IndexingWorker(
         com.photosearch.utils.AppLogger.i("IndexingWorker", "===== INDEXING STARTED (attempt $runAttemptCount, run ID: ${id}) =====")
         
         try {
+            try { com.photosearch.location.CountryAliases.applyToExisting(applicationContext) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { com.photosearch.utils.AppLogger.e("IndexingWorker", "COUNTRY_ALIAS_ERROR: ${e.javaClass.simpleName}: ${e.message}", e) }
             // Check battery before starting
             val batteryStatus = com.photosearch.utils.BatteryUtils.getBatteryStatus(applicationContext)
             com.photosearch.utils.AppLogger.i("IndexingWorker", "Battery: ${batteryStatus.batteryPercent}%, charging: ${batteryStatus.isCharging}")

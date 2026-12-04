@@ -88,7 +88,19 @@ class FaceIndex private constructor(private val context: Context) {
         // Previous faces of this photo stay in the sums while the new faces are matched (if they count as evidence).
         val old = dao.getFacesForPhoto(uri)
         val now = System.currentTimeMillis()
+        // User-confirmed faces are never moved by automatic steps: the same detection (identical box) in the same
+        // photo keeps its person and its confirmed mark.
+        val confirmedOld = old.filter { it.confirmed == 1 }.toMutableList()
         for ((i, f) in detected.withIndex()) {
+            val keep = confirmedOld.firstOrNull { it.boxLeft == f.left && it.boxTop == f.top && it.boxRight == f.right && it.boxBottom == f.bottom && dao.getPerson(it.personId) != null }
+            if (keep != null) {
+                confirmedOld.remove(keep)
+                val newId = dao.insertFace(FaceEntity(photoUri = uri, boxLeft = f.left, boxTop = f.top, boxRight = f.right, boxBottom = f.bottom,
+                    embedding = FaceClustering.toBytes(f.embedding), personId = keep.personId, createdAt = now, confirmed = 1))
+                c.add(keep.personId, f.embedding); inCache.add(newId)
+                AppLogger.i("FaceIndex", "FACE_CONFIRMED_KEPT: face ${i + 1}/${detected.size} in $uri stays with person ${keep.personId} (user-confirmed, same detection; not re-matched)")
+                continue
+            }
             val d = c.decide(f.embedding)
             val personId: Long = when (d.kind) {
                 FaceClustering.Kind.AUTO_ASSIGN -> {
@@ -112,6 +124,7 @@ class FaceIndex private constructor(private val context: Context) {
             c.add(personId, f.embedding)
             inCache.add(newId)
         }
+        for (f in confirmedOld) AppLogger.w("FaceIndex", "FACE_CONFIRMED_LOST: user-confirmed face ${f.id} of person ${f.personId} in $uri was not detected again with the same box; its new detection (if any) was matched automatically")
         val touched = HashSet<Long>()
         for (f in old) { cacheSubtract(c, f); touched.add(f.personId) }
         if (old.isNotEmpty()) dao.deleteFaces(old.map { it.id })
@@ -195,7 +208,7 @@ class FaceIndex private constructor(private val context: Context) {
     }
 
     /**
-     * After a name is saved: every unnamed cluster whose mean is at least FACE_AUTO_ASSIGN_SIM (approved 0.55)
+     * After a name is saved: every unnamed cluster whose mean is at least FACE_AUTO_ASSIGN_SIM (approved 0.60)
      * similar to the named person's mean is merged into it. User-confirmed faces in such a cluster stay where
      * they are. Returns the number of clusters merged.
      */
@@ -244,7 +257,8 @@ class FaceIndex private constructor(private val context: Context) {
     /**
      * Preview for "move this face to <target>": every other face of the source person moves too if it is closer
      * to the target mean (target faces + the picked face) than to the source mean (source faces without the
-     * picked face). User-confirmed faces never move along. Nothing is changed here.
+     * picked face) AND its similarity to the target is at least FACE_AUTO_ASSIGN_SIM (approved 0.60, v1.0.11; skipped
+     * candidates are logged FACE_REASSIGN_SKIP). User-confirmed faces never move along. Nothing is changed here.
      */
     suspend fun planMove(faceId: Long, targetId: Long): MovePlan? = mutex.withLock {
         val picked = dao.getFace(faceId) ?: return@withLock null
@@ -263,17 +277,31 @@ class FaceIndex private constructor(private val context: Context) {
             val e = FaceClustering.fromBytes(f.embedding)
             val s = FaceClustering.cosine(e, srcSum)
             val t = FaceClustering.cosine(e, tgtSum)
-            if (t > s) moves.add(Move(f.id, f.photoUri, s, t, false))
+            if (t <= s) continue
+            if (t < FaceConfig.FACE_AUTO_ASSIGN_SIM) {
+                AppLogger.i("FaceIndex", "FACE_REASSIGN_SKIP: face ${f.id} closer to target $targetId but sim_target=${"%.3f".format(t)} < FACE_AUTO_ASSIGN_SIM ${FaceConfig.FACE_AUTO_ASSIGN_SIM} (sim_source=${"%.3f".format(s)}); stays in person $sourceId")
+                continue
+            }
+            moves.add(Move(f.id, f.photoUri, s, t, false))
         }
         MovePlan(faceId, sourceId, targetId, moves)
     }
 
     /** Applies a [planMove] result. The picked face becomes user-confirmed. */
-    suspend fun applyMove(plan: MovePlan) = mutex.withLock {
+    suspend fun applyMove(plan: MovePlan, excluded: Set<Long> = emptySet()) = mutex.withLock {
         val c = clusters()
         val target = dao.getPerson(plan.targetId) ?: return@withLock
         val source = dao.getPerson(plan.sourceId)
-        for (m in plan.moves) {
+        // Faces the user took out of the preview stay where they are and become user-confirmed there.
+        for (m in plan.moves) if (!m.picked && m.faceId in excluded) {
+            val f = dao.getFace(m.faceId) ?: continue
+            if (f.personId != plan.sourceId) continue
+            dao.setConfirmed(f.id)
+            if (inCache.add(f.id)) c.add(f.personId, FaceClustering.fromBytes(f.embedding))
+            AppLogger.i("FaceIndex", "FACE_REASSIGN_EXCLUDED: face ${f.id} excluded by user from the move preview; stays in person ${plan.sourceId} '${source?.name ?: ""}' (now user-confirmed) sim_source=${"%.3f".format(m.simSource)} sim_target=${"%.3f".format(m.simTarget)}")
+        }
+        val moving = plan.moves.filter { it.picked || it.faceId !in excluded }
+        for (m in moving) {
             val f = dao.getFace(m.faceId) ?: continue
             if (f.personId != plan.sourceId) continue
             val wasCounted = inCache.contains(f.id)
@@ -283,9 +311,9 @@ class FaceIndex private constructor(private val context: Context) {
             if (wasCounted || target.name != null || m.picked) { inCache.add(f.id); c.add(plan.targetId, FaceClustering.fromBytes(f.embedding)) }
             AppLogger.i("FaceIndex", "FACE_REASSIGN: face ${f.id} ${if (m.picked) "(picked by user, now confirmed)" else "(closer to target)"} person ${plan.sourceId} '${source?.name ?: ""}' -> ${plan.targetId} '${target.name ?: ""}' sim_source=${"%.3f".format(m.simSource)} sim_target=${"%.3f".format(m.simTarget)}")
         }
-        AppLogger.i("FaceIndex", "FACE_REASSIGN_SUMMARY: ${plan.moves.size} faces in ${plan.photoCount} photos moved from person ${plan.sourceId} '${source?.name ?: ""}' to ${plan.targetId} '${target.name ?: ""}'")
+        AppLogger.i("FaceIndex", "FACE_REASSIGN_SUMMARY: ${moving.size} faces in ${moving.map { it.photoUri }.distinct().size} photos (${plan.moves.size - moving.size} excluded by user) moved from person ${plan.sourceId} '${source?.name ?: ""}' to ${plan.targetId} '${target.name ?: ""}'")
         deleteIfEmptyUnnamed(plan.sourceId)
-        refreshPhotos(plan.moves.map { it.photoUri })
+        refreshPhotos(moving.map { it.photoUri })
     }
 
     /** "Not this person": moves one face out into its own new unnamed cluster (user-confirmed). */

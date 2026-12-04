@@ -21,6 +21,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -74,8 +75,8 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun planMove(faceId: Long, targetId: Long) = faces.planMove(faceId, targetId)
 
-    fun applyMove(plan: FaceIndex.MovePlan, done: () -> Unit) = viewModelScope.launch {
-        try { faces.applyMove(plan); done() } catch (e: Exception) { AppLogger.e("People", "move failed", e) }
+    fun applyMove(plan: FaceIndex.MovePlan, excluded: Set<Long>, done: () -> Unit) = viewModelScope.launch {
+        try { faces.applyMove(plan, excluded); done() } catch (e: Exception) { AppLogger.e("People", "move failed", e) }
     }
 }
 
@@ -360,23 +361,39 @@ fun PersonDetailScreen(
 
     plan?.let { pl ->
         val targetName = all.firstOrNull { it.id == pl.targetId }?.name ?: "이름 없음"
+        // Faces the user taps here stay (and become user-confirmed in this person)
+        var excluded by remember(pl) { mutableStateOf(emptySet<Long>()) }
+        val moving = pl.moves.filter { it.picked || it.faceId !in excluded }
+        val movingPhotos = moving.map { it.photoUri }.distinct().size
         AlertDialog(
             onDismissRequest = { plan = null },
-            title = { Text("${pl.photoCount}장이 같이 옮겨집니다") },
+            title = { Text("${movingPhotos}장이 같이 옮겨집니다") },
             text = {
                 Column {
-                    Text("${person.name ?: "이름 없음"} → $targetName: 고른 얼굴 1개 + 더 닮은 얼굴 ${pl.moves.size - 1}개 (사진 ${pl.photoCount}장)")
+                    Text("${person.name ?: "이름 없음"} → $targetName: 고른 얼굴 1개 + 더 닮은 얼굴 ${moving.size - 1}개 (사진 ${movingPhotos}장)")
+                    if (pl.moves.size > 1) Text("아닌 얼굴은 눌러서 빼세요. 뺀 얼굴은 그대로 남아요.", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(8.dp))
                     LazyVerticalGrid(columns = GridCells.Adaptive(56.dp), modifier = Modifier.heightIn(max = 300.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(pl.moves, key = { it.faceId }) { m -> FaceThumb(m.faceId, vm, 52.dp) }
+                        items(pl.moves, key = { it.faceId }) { m ->
+                            val out = m.faceId in excluded
+                            Box(Modifier.clickable(enabled = !m.picked) {
+                                excluded = if (out) excluded - m.faceId else excluded + m.faceId
+                            }.alpha(if (out) 0.3f else 1f)) {
+                                FaceThumb(m.faceId, vm, 52.dp)
+                                if (out) Text("빼기", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                if (m.picked) Text("선택", Modifier.align(Alignment.BottomCenter), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     plan = null
-                    vm.applyMove(pl) { notify("${targetName}로 ${pl.photoCount}장 옮김") }
+                    val ex = excluded
+                    com.photosearch.utils.AppLogger.i("People", "FACE_REASSIGN_PREVIEW: ${pl.moves.size} proposed, ${ex.size} excluded by user ${ex.sorted()}, ${moving.size} confirmed to move")
+                    vm.applyMove(pl, ex) { notify("${targetName}로 ${movingPhotos}장 옮김") }
                 }) { Text("옮기기") }
             },
             dismissButton = { TextButton(onClick = { plan = null }) { Text("취소") } }

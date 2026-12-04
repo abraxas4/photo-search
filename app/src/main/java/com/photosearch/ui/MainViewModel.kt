@@ -80,6 +80,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             
             _uiState.value = _uiState.value.copy(mlInitialized = true)
+
+            // v1.0.11: country aliases (uk, gbr, 영국, ...) for already indexed photos, once, without re-indexing
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                try { com.photosearch.location.CountryAliases.applyToExisting(application, database) }
+                catch (e: Exception) { com.photosearch.utils.AppLogger.e("MainViewModel", "COUNTRY_ALIAS_ERROR: ${e.javaClass.simpleName}: ${e.message}", e) }
+            }
             
             // Observe indexed count
             viewModelScope.launch {

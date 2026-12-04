@@ -635,7 +635,7 @@ fun PhotoPagerDialog(
                         // Location
                         if (photo.locationTags.isNotBlank()) {
                             Text("Location:", style = MaterialTheme.typography.titleMedium)
-                            Text(photo.locationTags, style = MaterialTheme.typography.bodyMedium)
+                            Text(com.photosearch.location.CountryAliases.display(photo.locationTags), style = MaterialTheme.typography.bodyMedium)
                             Spacer(modifier = Modifier.height(8.dp))
                         }
                         

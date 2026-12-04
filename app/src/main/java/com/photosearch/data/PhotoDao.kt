@@ -70,4 +70,13 @@ interface PhotoDao {
 
     @Query("DELETE FROM photos WHERE contentUri = :uri")
     suspend fun deletePhoto(uri: String)
+
+    /** v1.0.11 country alias pass: photos that have a place. */
+    @Query("SELECT contentUri, locationTags, latitude, longitude FROM photos WHERE locationTags != ''")
+    suspend fun getLocationRows(): List<LocationRow>
+
+    @Query("UPDATE photos SET locationTags = :tags WHERE contentUri = :uri")
+    suspend fun updateLocationTags(uri: String, tags: String)
 }
+
+data class LocationRow(val contentUri: String, val locationTags: String, val latitude: Double?, val longitude: Double?)

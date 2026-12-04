@@ -167,7 +167,9 @@ class PhotoRepository(
             
             // Build location tags (bilingual)
             val locationTags = if (location != null) {
-                "${location.cityEn}/${location.cityKo}, ${location.countryEn}/${location.countryKo}"
+                com.photosearch.location.CountryAliases.withAliases(context,
+                    "${location.cityEn}/${location.cityKo}, ${location.countryEn}/${location.countryKo}",
+                    location.countryCode, exifData?.latitude, exifData?.longitude)
             } else {
                 ""
             }
@@ -364,7 +366,9 @@ class PhotoRepository(
             
             // Build location tags (bilingual)
             val locationTags = if (location != null) {
-                "${location.cityEn}/${location.cityKo}, ${location.countryEn}/${location.countryKo}"
+                com.photosearch.location.CountryAliases.withAliases(context,
+                    "${location.cityEn}/${location.cityKo}, ${location.countryEn}/${location.countryKo}",
+                    location.countryCode, exifData?.latitude, exifData?.longitude)
             } else {
                 ""
             }

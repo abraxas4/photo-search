@@ -15,7 +15,7 @@ object Limits {
         "FACE_AUTO_ASSIGN_SIM: ${FaceConfig.FACE_AUTO_ASSIGN_SIM} (approved; also used for PERSON_AUTO_MERGE)",
         "FACE_DETECTOR_MIN_FACE_SIZE: ${FaceConfig.FACE_DETECTOR_MIN_FACE_SIZE} of image width (ML Kit default, provisional)",
         "Max faces per photo: ${FaceConfig.FACE_MAX_PER_PHOTO}",
-        "Face move (FACE_REASSIGN): a face moves along when it is closer to the target than to the source (no number)",
+        "Face move (FACE_REASSIGN): a face moves along when it is closer to the target than to the source AND sim_target >= ${FaceConfig.FACE_AUTO_ASSIGN_SIM} (approved; else FACE_REASSIGN_SKIP); user can exclude faces in the preview",
         "RESULTS_DEBOUNCE_MS: ${ResultListDebounce.RESULTS_DEBOUNCE_MS} ms (provisional, approved in principle)"
     )
 

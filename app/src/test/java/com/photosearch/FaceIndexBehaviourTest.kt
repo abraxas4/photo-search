@@ -66,8 +66,8 @@ class FaceIndexBehaviourTest {
 
     @Test
     fun thresholdsAreTheApprovedValues() {
-        assertEquals(0.55f, FaceConfig.FACE_CLUSTER_SIM)
-        assertEquals(0.55f, FaceConfig.FACE_AUTO_ASSIGN_SIM)
+        assertEquals(0.60f, FaceConfig.FACE_CLUSTER_SIM)
+        assertEquals(0.60f, FaceConfig.FACE_AUTO_ASSIGN_SIM)
     }
 
     @Test
@@ -145,5 +145,50 @@ class FaceIndexBehaviourTest {
         assertEquals(c1, faces.getFace(confirmedInC1)!!.personId)                // user-confirmed face stays
         assertEquals(2, faces.getFacesForPerson(stranger).size)
         assertEquals(5, db.photoDao().searchPhotos("동휘").first().size)
+    }
+
+    @Test
+    fun moveAlongNeedsTargetSimAtThresholdAndPreviewExclusionsStayConfirmed() = runBlocking {
+        val faces = db.faceDao()
+        val src = person("문준"); val tgt = person("동휘")
+        (0..3).forEach { face("m$it", around(M, 0.2f), src) }
+        val good = (0..1).map { face("g$it", around(D, 0.2f), src) }
+        // closer to 동휘 than to 문준, but only weakly like either: must not move along
+        val weak = face("k0", mix(D, unit(), 0.55f, 1f), src)
+        face("d0", around(D, 0.2f), tgt)
+
+        val plan = fi.planMove(good[0], tgt)!!
+        val ids = plan.moves.map { it.faceId }.toSet()
+        assertEquals(setOf(good[0], good[1]), ids)
+        assertTrue(weak !in ids)
+        assertTrue(plan.moves.all { it.picked || it.simTarget >= FaceConfig.FACE_AUTO_ASSIGN_SIM })
+
+        fi.applyMove(plan, excluded = setOf(good[1]))
+        assertEquals(tgt, faces.getFace(good[0])!!.personId)
+        assertEquals(src, faces.getFace(good[1])!!.personId)                   // excluded: stays
+        assertEquals(1, faces.getFace(good[1])!!.confirmed)                    // ...and is user-confirmed there
+        // a later move from the same person never takes the excluded face
+        val again = fi.planMove(faces.getFacesForPerson(src).first { it.photoUri.startsWith("m") }.id, tgt)!!
+        assertTrue(good[1] !in again.moves.map { it.faceId })
+    }
+
+    @Test
+    fun confirmedFacesAreNotRematchedOnReindex() = runBlocking {
+        val faces = db.faceDao()
+        val munjun = person("문준"); val dongwi = person("동휘")
+        (0..2).forEach { face("m$it", around(M), munjun) }
+        (0..2).forEach { face("d$it", around(D), dongwi) }
+        val e = around(D)                       // looks like 동휘, but the user put it under 문준
+        val id = face("p0", e, munjun, confirmed = 1)
+        val old = faces.getFace(id)!!
+        IndexPrefs.requestFullReindex(ctx, 0)
+        fi.assignFaces("p0", listOf(DetectedFace(old.boxLeft, old.boxTop, old.boxRight, old.boxBottom, e, true)))
+        val now = faces.getFacesForPhoto("p0").single()
+        assertEquals(munjun, now.personId)
+        assertEquals(1, now.confirmed)
+        // auto-merge after naming never takes it either
+        val loose = person(null); face("l0", around(D), loose)
+        fi.autoMergeInto(dongwi)
+        assertEquals(munjun, faces.getFacesForPhoto("p0").single().personId)
     }
 }
