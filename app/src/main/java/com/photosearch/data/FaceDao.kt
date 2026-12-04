@@ -25,7 +25,7 @@ interface FaceDao {
     @Query("SELECT * FROM faces WHERE id = :id")
     suspend fun getFace(id: Long): FaceEntity?
 
-    @Query("SELECT f.id AS id, f.personId AS personId, f.embedding AS embedding, f.confirmed AS confirmed, COALESCE(p.indexGen, 0) AS photoGen FROM faces f LEFT JOIN photos p ON p.contentUri = f.photoUri")
+    @Query("SELECT f.id AS id, f.personId AS personId, f.embedding AS embedding, f.confirmed AS confirmed, f.aligned AS aligned, COALESCE(p.indexGen, 0) AS photoGen FROM faces f LEFT JOIN photos p ON p.contentUri = f.photoUri")
     suspend fun getAllFaceEmbeddings(): List<FaceEmbeddingRow>
 
     @Query("UPDATE faces SET confirmed = 1 WHERE id = :faceId")
@@ -52,6 +52,10 @@ interface FaceDao {
     @Query("SELECT * FROM persons WHERE id = :id")
     suspend fun getPerson(id: Long): PersonEntity?
 
+    /** The "자동 분류 안 됨" bucket, if it exists. */
+    @Query("SELECT * FROM persons WHERE unsorted = 1 ORDER BY id LIMIT 1")
+    suspend fun getUnsortedPerson(): PersonEntity?
+
     @Query("SELECT * FROM persons WHERE id = :id")
     fun observePerson(id: Long): Flow<PersonEntity?>
 
@@ -65,12 +69,12 @@ interface FaceDao {
     @Query("DELETE FROM persons WHERE name IS NULL AND id NOT IN (SELECT DISTINCT personId FROM faces)")
     suspend fun deleteEmptyUnnamedPersons(): Int
 
-    /** People screen: named people first, then unnamed; inside each group biggest first (by number of photos). */
+    /** People screen: named people first, then unnamed, the "자동 분류 안 됨" bucket last; inside each group biggest first (by number of photos). */
     @Query("""
-        SELECT p.id AS id, p.name AS name, COUNT(DISTINCT f.photoUri) AS photoCount, COUNT(f.id) AS faceCount, MIN(f.id) AS coverFaceId
+        SELECT p.id AS id, p.name AS name, COUNT(DISTINCT f.photoUri) AS photoCount, COUNT(f.id) AS faceCount, MIN(f.id) AS coverFaceId, p.unsorted AS unsorted
         FROM persons p JOIN faces f ON f.personId = p.id
         GROUP BY p.id
-        ORDER BY (p.name IS NULL OR p.name = '') ASC, photoCount DESC, faceCount DESC, p.id
+        ORDER BY p.unsorted ASC, (p.name IS NULL OR p.name = '') ASC, photoCount DESC, faceCount DESC, p.id
     """)
     fun observePeople(): Flow<List<PersonSummary>>
 
@@ -79,6 +83,34 @@ interface FaceDao {
 
     @Query("SELECT DISTINCT photoUri FROM faces WHERE personId = :personId")
     suspend fun getPhotoUrisForPerson(personId: Long): List<String>
+
+    // ---- v1.0.13: faces the user took out of a person ("not this person") ----
+
+    @Insert
+    suspend fun insertReject(reject: FaceRejectEntity): Long
+
+    @Query("SELECT * FROM face_rejects ORDER BY id")
+    suspend fun getAllRejects(): List<FaceRejectEntity>
+
+    @Query("SELECT * FROM face_rejects WHERE personId = :personId ORDER BY id")
+    suspend fun getRejectsForPerson(personId: Long): List<FaceRejectEntity>
+
+    @Query("SELECT COUNT(*) FROM face_rejects WHERE personId = :personId")
+    fun observeRejectCount(personId: Long): Flow<Int>
+
+    /** Merge: what was learned for [fromPerson] now belongs to [toPerson] (same person). */
+    @Query("UPDATE face_rejects SET personId = :toPerson WHERE personId = :fromPerson")
+    suspend fun moveRejects(fromPerson: Long, toPerson: Long)
+
+    @Query("DELETE FROM face_rejects WHERE id IN (:ids)")
+    suspend fun deleteRejects(ids: List<Long>)
+
+    @Query("DELETE FROM face_rejects WHERE personId = :personId")
+    suspend fun deleteRejectsForPerson(personId: Long): Int
+
+    /** Rejects of persons that no longer exist (an unnamed cluster that lost its last face). */
+    @Query("DELETE FROM face_rejects WHERE personId NOT IN (SELECT id FROM persons)")
+    suspend fun deleteOrphanRejects(): Int
 
     /** Re-computes photos.personNames (FTS-indexed) for one photo from its faces' named persons. */
     @Query("""
@@ -98,5 +130,6 @@ data class FaceEmbeddingRow(
     val personId: Long,
     val embedding: ByteArray,
     val confirmed: Int,
+    val aligned: Int,
     val photoGen: Int
 )

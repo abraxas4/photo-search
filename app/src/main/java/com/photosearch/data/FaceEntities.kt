@@ -24,7 +24,13 @@ data class FaceEntity(
     val personId: Long,
     val createdAt: Long,
     /** 1 = the user put this face on its person by hand (moved it / removed it); auto steps never move it. */
-    val confirmed: Int = 0
+    val confirmed: Int = 0,
+    /**
+     * v1.0.13: 1 = the crop was aligned by the eyes (reliable embedding); 0 = no eye landmarks, box crop only
+     * (unreliable: such faces go to the "자동 분류 안 됨" bucket and never count as evidence for anyone).
+     * Faces stored before v1.0.13 start as 1 (unknown); Index Now sets the real value.
+     */
+    val aligned: Int = 1
 )
 
 /** A cluster of faces = one person. name is null until the user names it. */
@@ -32,6 +38,27 @@ data class FaceEntity(
 data class PersonEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String? = null,
+    val createdAt: Long,
+    /** v1.0.13: 1 = the "자동 분류 안 됨" bucket (faces without eye landmarks). Never named, merged or matched against. */
+    val unsorted: Int = 0
+)
+
+/**
+ * v1.0.13: "this face is NOT this person", learned from the user's own corrections (빼기, moving a face to
+ * someone else, leaving a face out of a move preview). The embedding is a copy, so what was learned survives
+ * Index Now (face ids change when a photo is re-indexed) and the photo being deleted.
+ */
+@Entity(
+    tableName = "face_rejects",
+    indices = [Index(value = ["personId"])]
+)
+data class FaceRejectEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** The person the face was taken out of. */
+    val personId: Long,
+    /** The face as it was when the user took it out (for logs and for "moved back" = forget). */
+    val faceId: Long,
+    @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val embedding: ByteArray,
     val createdAt: Long
 )
 
@@ -41,5 +68,8 @@ data class PersonSummary(
     val name: String?,
     val photoCount: Int,
     val faceCount: Int,
-    val coverFaceId: Long
-)
+    val coverFaceId: Long,
+    val unsorted: Int = 0
+) {
+    val isUnsorted: Boolean get() = unsorted == 1
+}

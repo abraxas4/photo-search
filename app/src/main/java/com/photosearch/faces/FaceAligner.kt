@@ -38,6 +38,53 @@ object FaceAligner {
         return floatArrayOf(c.toFloat(), s.toFloat(), tx.toFloat(), ty.toFloat())
     }
 
+    /**
+     * v1.0.13. Which ML Kit landmark is on which side of the image is decided by the geometry, not trusted from
+     * the labels: ML Kit documents LEFT_EYE as the subject's own left eye (image right), but developers have
+     * reported the opposite. With the wrong side the 4-point fit cannot mirror, so it shrinks the face to about a
+     * quarter of the 112x112 crop (mostly background goes into the model); with 2 points it turns it upside down.
+     * Both label readings are fitted; the one that fits the template better wins (with 2 points both fit exactly,
+     * then the one that keeps the face within 90 degrees of upright wins).
+     *
+     * [labelsSwapped] = true when the image-left points were ML Kit's LEFT_* landmarks (against the documentation).
+     * [rms] / [otherRms] = fit error in template pixels of the chosen / the other reading.
+     */
+    class Alignment(val transform: FloatArray, val labelsSwapped: Boolean, val rms: Float, val otherRms: Float)
+
+    /** Arguments are ML Kit's own labels (subject's left/right). Null when an eye is missing. */
+    fun alignFromSubjectLandmarks(
+        subjectLeftEye: FloatArray?, subjectRightEye: FloatArray?,
+        subjectLeftMouth: FloatArray?, subjectRightMouth: FloatArray?
+    ): Alignment? {
+        if (subjectLeftEye == null || subjectRightEye == null) return null
+        val mouth = subjectLeftMouth != null && subjectRightMouth != null
+        // As documented: the subject's right eye appears on the image's left.
+        val docSrc = if (mouth) floatArrayOf(subjectRightEye[0], subjectRightEye[1], subjectLeftEye[0], subjectLeftEye[1],
+            subjectRightMouth!![0], subjectRightMouth[1], subjectLeftMouth!![0], subjectLeftMouth[1])
+        else floatArrayOf(subjectRightEye[0], subjectRightEye[1], subjectLeftEye[0], subjectLeftEye[1])
+        val swapSrc = if (mouth) floatArrayOf(subjectLeftEye[0], subjectLeftEye[1], subjectRightEye[0], subjectRightEye[1],
+            subjectLeftMouth!![0], subjectLeftMouth[1], subjectRightMouth!![0], subjectRightMouth[1])
+        else floatArrayOf(subjectLeftEye[0], subjectLeftEye[1], subjectRightEye[0], subjectRightEye[1])
+        val dst = if (mouth) TEMPLATE else TEMPLATE.copyOfRange(0, 4)
+        val doc = similarity(docSrc, dst); val swap = similarity(swapSrc, dst)
+        val eDoc = rms(doc, docSrc, dst); val eSwap = rms(swap, swapSrc, dst)
+        val useSwap = if (kotlin.math.abs(eDoc - eSwap) < 0.5f) doc[0] < 0f && swap[0] >= 0f else eSwap < eDoc
+        return if (useSwap) Alignment(swap, true, eSwap, eDoc) else Alignment(doc, false, eDoc, eSwap)
+    }
+
+    /** Root-mean-square distance (template pixels) between the transformed [src] points and [dst]. */
+    fun rms(t: FloatArray, src: FloatArray, dst: FloatArray): Float {
+        val n = src.size / 2
+        var sum = 0.0
+        for (i in 0 until n) {
+            val x = src[2 * i]; val y = src[2 * i + 1]
+            val dx = t[0] * x - t[1] * y + t[2] - dst[2 * i]
+            val dy = t[1] * x + t[0] * y + t[3] - dst[2 * i + 1]
+            sum += dx * dx + dy * dy
+        }
+        return kotlin.math.sqrt(sum / n).toFloat()
+    }
+
     /** Transform for a detected face; uses the 4 points if available, else the 2 eyes. Null when no eyes. */
     fun transformFor(
         imageLeftEye: FloatArray?, imageRightEye: FloatArray?,

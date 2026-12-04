@@ -76,7 +76,7 @@ class MigrationV2ToV3Test {
         assertEquals(61, dao.getRescannedCount().first())
         assertEquals(39, dao.getUrisNeedingRescan().size)
         assertEquals(1, dao.searchPhotos("Busan").first().size)
-        assertTrue(db.openHelper.writableDatabase.version == 5)
+        assertTrue(db.openHelper.writableDatabase.version == 6)
         db.close()
     }
 }

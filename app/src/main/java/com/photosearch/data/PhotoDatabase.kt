@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class],
-    version = 5,
+    entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class, FaceRejectEntity::class],
+    version = 6,
     exportSchema = true
 )
 abstract class PhotoDatabase : RoomDatabase() {
@@ -156,6 +156,25 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v1.0.13: face_rejects ("this face is not this person", learned from the user's corrections; starts empty:
+         * v1.0.10-1.0.12 did not record which person a removed face came from), faces.aligned (1 = aligned by the
+         * eyes; old faces start as 1 until Index Now) and persons.unsorted (the "자동 분류 안 됨" bucket).
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 5->6 STARTED =====")
+                database.execSQL("CREATE TABLE IF NOT EXISTS `face_rejects` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `personId` INTEGER NOT NULL, `faceId` INTEGER NOT NULL, `embedding` BLOB NOT NULL, `createdAt` INTEGER NOT NULL)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_face_rejects_personId` ON `face_rejects` (`personId`)")
+                database.execSQL("ALTER TABLE faces ADD COLUMN aligned INTEGER NOT NULL DEFAULT 1")
+                database.execSQL("ALTER TABLE persons ADD COLUMN unsorted INTEGER NOT NULL DEFAULT 0")
+                val c = database.query("SELECT COUNT(*) FROM faces")
+                c.moveToFirst()
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 5->6 COMPLETED: ${c.getInt(0)} faces kept (aligned=1 until re-indexed), persons.unsorted added, face_rejects created (empty: earlier versions did not record which person a removed face came from) =====")
+                c.close()
+            }
+        }
+
         fun getInstance(context: Context): PhotoDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -163,7 +182,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                     PhotoDatabase::class.java,
                     "photo_search.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             com.photosearch.utils.AppLogger.i("PhotoDatabase", "DB_OPEN_OK version=${db.version}")

@@ -21,8 +21,11 @@ import java.nio.channels.FileChannel
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** A face found in an upright photo: normalised box + L2-normalised 128-d embedding. */
-class DetectedFace(val left: Float, val top: Float, val right: Float, val bottom: Float, val embedding: FloatArray, val aligned: Boolean)
+/**
+ * A face found in an upright photo: normalised box + L2-normalised 128-d embedding. [labelsSwapped]: ML Kit's
+ * left/right landmarks fitted the face only the other way round (see FaceAligner.alignFromSubjectLandmarks).
+ */
+class DetectedFace(val left: Float, val top: Float, val right: Float, val bottom: Float, val embedding: FloatArray, val aligned: Boolean, val labelsSwapped: Boolean = false)
 
 /**
  * On-device face pipeline: ML Kit face detection (bundled model, no network) -> 4-point similarity
@@ -69,13 +72,18 @@ class FaceEngine(private val context: Context) {
         val w = upright.width.toFloat()
         val h = upright.height.toFloat()
         val out = ArrayList<DetectedFace>(faces.size)
+        val swapNotes = ArrayList<String>()
         for (f in faces) {
-            // ML Kit LEFT/RIGHT = the subject's left/right, which appear on the image's right/left.
+            // ML Kit LEFT/RIGHT are documented as the subject's left/right (image right/left); the geometry decides.
             fun p(type: Int) = f.getLandmark(type)?.position?.let { floatArrayOf(it.x, it.y) }
-            val t = FaceAligner.transformFor(
-                imageLeftEye = p(FaceLandmark.RIGHT_EYE), imageRightEye = p(FaceLandmark.LEFT_EYE),
-                imageLeftMouth = p(FaceLandmark.MOUTH_RIGHT), imageRightMouth = p(FaceLandmark.MOUTH_LEFT)
+            val al = FaceAligner.alignFromSubjectLandmarks(
+                subjectLeftEye = p(FaceLandmark.LEFT_EYE), subjectRightEye = p(FaceLandmark.RIGHT_EYE),
+                subjectLeftMouth = p(FaceLandmark.MOUTH_LEFT), subjectRightMouth = p(FaceLandmark.MOUTH_RIGHT)
             )
+            val t = al?.transform
+            if (al != null) {
+                if (al.labelsSwapped) { alignSwapped++; swapNotes.add("rms ${"%.1f".format(al.rms)} vs ${"%.1f".format(al.otherRms)} px") } else alignAsDocumented++
+            }
             val crop = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(crop)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
@@ -96,11 +104,22 @@ class FaceEngine(private val context: Context) {
             out.add(DetectedFace(
                 (box.left / w).coerceIn(0f, 1f), (box.top / h).coerceIn(0f, 1f),
                 (box.right / w).coerceIn(0f, 1f), (box.bottom / h).coerceIn(0f, 1f),
-                e, t != null
+                e, t != null, al?.labelsSwapped == true
             ))
+        }
+        if (swapNotes.isNotEmpty()) {
+            val first = !swapLogged; swapLogged = true
+            AppLogger.i("FaceEngine", "FACE_ALIGN_LABELS_SWAPPED: ${swapNotes.size} of ${faces.size} faces in $uriForLog fit only with ML Kit's left/right the other way round (${swapNotes.joinToString("; ")}); " +
+                "so far this run: $alignSwapped swapped, $alignAsDocumented as documented" +
+                if (first) ". Faces indexed before v1.0.13 were cropped the wrong way: run Index Now" else "")
         }
         return out
     }
+
+    /** v1.0.13 alignment check counters (this process). */
+    @Volatile var alignSwapped = 0; private set
+    @Volatile var alignAsDocumented = 0; private set
+    @Volatile private var swapLogged = false
 
     private fun embed(crop: Bitmap): FloatArray {
         crop.getPixels(pixels, 0, size, 0, 0, size, size)
