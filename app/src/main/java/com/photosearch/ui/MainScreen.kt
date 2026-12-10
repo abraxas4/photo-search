@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -39,6 +41,53 @@ fun MainScreen(viewModel: MainViewModel) {
     var confirmFullReindex by remember { mutableStateOf(false) }
     // Hoisted so the grid keeps its scroll position across list updates and screen switches
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    // v1.0.14: long-press selection in the photo grid
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val selecting = selected.isNotEmpty()
+    var infoPhoto by remember { mutableStateOf<PhotoEntity?>(null) }
+    var pendingDelete by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingKind by remember { mutableStateOf(com.photosearch.media.PhotoActions.DeleteKind.TRASH) }
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val uris = pendingDelete
+        pendingDelete = emptyList()
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            scope.launch {
+                try {
+                    val n = com.photosearch.media.PhotoActions.removeFromIndex(context, uris)
+                    selected = emptySet()
+                    snackbar.showSnackbar(if (pendingKind == com.photosearch.media.PhotoActions.DeleteKind.TRASH) "${n}장 휴지통으로 이동 (복구 가능)" else "${n}장 삭제됨")
+                } catch (e: Exception) {
+                    com.photosearch.utils.AppLogger.e("MainScreen", "PHOTO_DELETE_FAILED: removing from the index failed: ${e.javaClass.simpleName}: ${e.message}", e)
+                    snackbar.showSnackbar("삭제 후 목록 갱신 실패: ${e.message}")
+                }
+            }
+        } else {
+            com.photosearch.utils.AppLogger.i("MainScreen", "PHOTO_DELETE_CANCELLED: ${uris.size} photos, nothing changed (result ${result.resultCode})")
+        }
+    }
+    val startDelete: (List<String>) -> Unit = { uris ->
+        try {
+            val req = com.photosearch.media.PhotoActions.requestDelete(context, uris)
+            pendingKind = req.kind
+            if (req.sender != null) {
+                pendingDelete = uris
+                deleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(req.sender).build())
+            } else if (req.doneNow.isNotEmpty()) {
+                scope.launch {
+                    com.photosearch.media.PhotoActions.removeFromIndex(context, req.doneNow.map { it.toString() })
+                    selected = emptySet()
+                }
+            } else {
+                com.photosearch.utils.AppLogger.w("MainScreen", "PHOTO_DELETE_FAILED: no system confirmation and nothing deleted")
+            }
+        } catch (e: Exception) {
+            com.photosearch.utils.AppLogger.e("MainScreen", "PHOTO_DELETE_FAILED: ${e.javaClass.simpleName}: ${e.message}", e)
+            scope.launch { snackbar.showSnackbar("삭제 실패: ${e.javaClass.simpleName}") }
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = selecting) { selected = emptySet() }
     
     if (showLogs) {
         LogsScreen(onBackClick = { showLogs = false })
@@ -103,8 +152,28 @@ fun MainScreen(viewModel: MainViewModel) {
     }
     
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = {
+            if (selecting) {
+                val chosen = uiState.photos.filter { it.contentUri in selected }
+                BottomAppBar {
+                    TextButton(onClick = { startDelete(selected.toList()) }) { Text("삭제") }
+                    TextButton(onClick = {
+                        if (!com.photosearch.media.PhotoActions.share(context, selected.toList()))
+                            scope.launch { snackbar.showSnackbar("공유 실패 (로그 참고)") }
+                    }) { Text("공유") }
+                    TextButton(enabled = selected.size == 1, onClick = { com.photosearch.media.PhotoActions.openInGallery(context, selected.first()) }) { Text("갤러리에서 열기") }
+                    TextButton(enabled = selected.size == 1, onClick = { infoPhoto = chosen.firstOrNull() ?: uiState.photos.firstOrNull { it.contentUri in selected } }) { Text("정보") }
+                }
+            }
+        },
         topBar = {
-            TopAppBar(
+            if (selecting) TopAppBar(
+                title = { Text("${selected.size}개 선택") },
+                navigationIcon = {
+                    IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Default.Close, contentDescription = "선택 해제") }
+                }
+            ) else TopAppBar(
                 title = { Text("Photo Search") },
                 actions = {
                     IconButton(onClick = { showPeople = true }) {
@@ -190,7 +259,10 @@ fun MainScreen(viewModel: MainViewModel) {
                 PhotoGrid(
                     photos = uiState.photos,
                     gridState = gridState,
-                    onPhotoClick = { viewModel.selectPhoto(it) },
+                    selected = selected,
+                    selecting = selecting,
+                    onPhotoClick = { if (selecting) selected = if (it.contentUri in selected) selected - it.contentUri else selected + it.contentUri else viewModel.selectPhoto(it) },
+                    onPhotoLongClick = { selected = selected + it.contentUri },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -215,6 +287,10 @@ fun MainScreen(viewModel: MainViewModel) {
                 TextButton(onClick = { confirmFullReindex = false }) { Text("취소") }
             }
         )
+    }
+
+    infoPhoto?.let { p ->
+        PhotoInfoDialog(p, { viewModel.parsePhoneNumbers(it) }, { viewModel.parseTags(it) }, onDismiss = { infoPhoto = null })
     }
 
     uiState.detail?.let { session ->
@@ -479,12 +555,16 @@ fun IndexingStatusCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PhotoGrid(
     photos: List<PhotoEntity>,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     onPhotoClick: (PhotoEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selected: Set<String> = emptySet(),
+    selecting: Boolean = false,
+    onPhotoLongClick: (PhotoEntity) -> Unit = {}
 ) {
     if (photos.isEmpty()) {
         Box(
@@ -504,14 +584,26 @@ fun PhotoGrid(
         ) {
             // Stable key: an item that is still in the list keeps its place and its loaded image
             items(photos, key = { it.contentUri }) { photo ->
-                AsyncImage(
-                    model = Uri.parse(photo.contentUri),
-                    contentDescription = null,
+                val isSel = photo.contentUri in selected
+                Box(
                     modifier = Modifier
                         .aspectRatio(1f)
-                        .clickable { onPhotoClick(photo) },
-                    contentScale = ContentScale.Crop
-                )
+                        .combinedClickable(onClick = { onPhotoClick(photo) }, onLongClick = { onPhotoLongClick(photo) })
+                ) {
+                    AsyncImage(
+                        model = Uri.parse(photo.contentUri),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().then(if (isSel) Modifier.padding(10.dp) else Modifier),
+                        contentScale = ContentScale.Crop
+                    )
+                    if (selecting) {
+                        androidx.compose.material3.Checkbox(
+                            checked = isSel,
+                            onCheckedChange = null,
+                            modifier = Modifier.align(Alignment.TopStart)
+                        )
+                    }
+                }
             }
         }
     }
@@ -529,6 +621,7 @@ fun PhotoPagerDialog(
     var showDetails by remember { mutableStateOf(false) }
     // Swipe left/right = next/previous photo of the result list the user tapped from (same order as the grid)
     val pagerState = androidx.compose.foundation.pager.rememberPagerState(initialPage = session.startIndex) { session.items.size }
+    var zoomed by remember { mutableStateOf(false) }
     
     // Full-screen dialog with photo and optional details overlay
     Dialog(
@@ -539,20 +632,19 @@ fun PhotoPagerDialog(
             state = pagerState,
             key = { session.items[it].contentUri },
             beyondViewportPageCount = 1,
+            userScrollEnabled = !zoomed,   // when zoomed, horizontal drags pan the image
             modifier = Modifier.fillMaxSize()
         ) { page ->
         val photo = session.items[page]
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(onClick = { showDetails = !showDetails })
+            modifier = Modifier.fillMaxSize()
         ) {
-            // Full-screen photo
-            AsyncImage(
-                model = Uri.parse(photo.contentUri),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit
+            // Full-screen photo with pinch / double-tap zoom (v1.0.14)
+            ZoomablePhoto(
+                uri = photo.contentUri,
+                isCurrent = page == pagerState.currentPage,
+                onZoomChanged = { zoomed = it },
+                onTap = { showDetails = !showDetails }
             )
             
             // Top bar with close button
@@ -726,4 +818,37 @@ fun PermissionRequiredScreen() {
             )
         }
     }
+}
+
+/** v1.0.14: 정보 from the long-press selection: what the index knows about one photo. */
+@Composable
+fun PhotoInfoDialog(
+    photo: PhotoEntity,
+    parsePhoneNumbers: (String) -> List<com.photosearch.data.PhoneNumber>,
+    parseTags: (String) -> List<com.photosearch.data.DetectedTag>,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("사진 정보") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AsyncImage(model = Uri.parse(photo.contentUri), contentDescription = null,
+                    modifier = Modifier.fillMaxWidth().height(180.dp), contentScale = ContentScale.Fit)
+                @Composable fun row(label: String, value: String) {
+                    Text(label, style = MaterialTheme.typography.titleSmall)
+                    Text(value.ifBlank { "-" }, style = MaterialTheme.typography.bodyMedium)
+                }
+                row("사람", photo.personNames.replace(",", ", "))
+                row("장소", com.photosearch.location.CountryAliases.display(photo.locationTags))
+                row("랜드마크", photo.landmarkTags)
+                row("날짜", photo.dateTags)
+                row("글자 (OCR)", photo.ocrText)
+                row("사물", parseTags(photo.tags).joinToString(", ") { it.label })
+                row("전화번호", parsePhoneNumbers(photo.phoneNumbers).joinToString(", ") { it.formatted })
+                row("파일", photo.contentUri)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
+    )
 }

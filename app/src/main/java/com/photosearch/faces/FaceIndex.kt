@@ -643,4 +643,18 @@ class FaceIndex private constructor(private val context: Context) {
     suspend fun face(id: Long) = dao.getFace(id)
     suspend fun personName(id: Long) = dao.getPerson(id)?.name
     fun observeRejectCount(personId: Long) = dao.observeRejectCount(personId)
+
+    /** v1.0.14: photos deleted by the user (trash confirmed): drop their faces from the clustering cache and DB. */
+    suspend fun forgetPhotos(uris: Collection<String>) = mutex.withLock {
+        val c = clusters()
+        val touched = HashSet<Long>()
+        var n = 0
+        for (u in uris) {
+            val fs = dao.getFacesForPhoto(u)
+            for (f in fs) { cacheSubtract(c, f); touched.add(f.personId) }
+            if (fs.isNotEmpty()) { dao.deleteFacesForPhoto(u); n += fs.size }
+        }
+        for (pid in touched) deleteIfEmptyUnnamed(pid)
+        if (n > 0) AppLogger.i("FaceIndex", "FACES_PHOTO_DELETED: $n faces of ${uris.size} deleted photos removed")
+    }
 }
