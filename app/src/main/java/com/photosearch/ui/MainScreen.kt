@@ -47,6 +47,9 @@ fun MainScreen(viewModel: MainViewModel) {
     var infoPhoto by remember { mutableStateOf<PhotoEntity?>(null) }
     var pendingDelete by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingKind by remember { mutableStateOf(com.photosearch.media.PhotoActions.DeleteKind.TRASH) }
+    // v1.0.15: delete started from the viewer's trash button (then the viewer moves to the next photo)
+    var pendingFromViewer by remember { mutableStateOf(false) }
+    var viewerDeleted by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -57,6 +60,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 try {
                     val n = com.photosearch.media.PhotoActions.removeFromIndex(context, uris)
                     selected = emptySet()
+                    if (pendingFromViewer) { viewerDeleted = uris.firstOrNull(); pendingFromViewer = false }
                     snackbar.showSnackbar(if (pendingKind == com.photosearch.media.PhotoActions.DeleteKind.TRASH) "${n}장 휴지통으로 이동 (복구 가능)" else "${n}장 삭제됨")
                 } catch (e: Exception) {
                     com.photosearch.utils.AppLogger.e("MainScreen", "PHOTO_DELETE_FAILED: removing from the index failed: ${e.javaClass.simpleName}: ${e.message}", e)
@@ -64,10 +68,12 @@ fun MainScreen(viewModel: MainViewModel) {
                 }
             }
         } else {
+            pendingFromViewer = false
             com.photosearch.utils.AppLogger.i("MainScreen", "PHOTO_DELETE_CANCELLED: ${uris.size} photos, nothing changed (result ${result.resultCode})")
         }
     }
-    val startDelete: (List<String>) -> Unit = { uris ->
+    val startDeleteFrom: (List<String>, Boolean) -> Unit = { uris, fromViewer ->
+        pendingFromViewer = fromViewer
         try {
             val req = com.photosearch.media.PhotoActions.requestDelete(context, uris)
             pendingKind = req.kind
@@ -78,6 +84,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 scope.launch {
                     com.photosearch.media.PhotoActions.removeFromIndex(context, req.doneNow.map { it.toString() })
                     selected = emptySet()
+                    if (pendingFromViewer) { viewerDeleted = uris.firstOrNull(); pendingFromViewer = false }
                 }
             } else {
                 com.photosearch.utils.AppLogger.w("MainScreen", "PHOTO_DELETE_FAILED: no system confirmation and nothing deleted")
@@ -87,6 +94,7 @@ fun MainScreen(viewModel: MainViewModel) {
             scope.launch { snackbar.showSnackbar("삭제 실패: ${e.javaClass.simpleName}") }
         }
     }
+    val startDelete: (List<String>) -> Unit = { uris -> startDeleteFrom(uris, false) }
     androidx.activity.compose.BackHandler(enabled = selecting) { selected = emptySet() }
     
     if (showLogs) {
@@ -297,6 +305,9 @@ fun MainScreen(viewModel: MainViewModel) {
         PhotoPagerDialog(
             session = session,
             onDismiss = { viewModel.selectPhoto(null) },
+            onDelete = { uri -> startDeleteFrom(listOf(uri), true) },
+            deletedUri = viewerDeleted,
+            onDeletedHandled = { viewerDeleted = null },
             parsePhoneNumbers = { viewModel.parsePhoneNumbers(it) },
             parseTags = { viewModel.parseTags(it) }
         )
@@ -613,6 +624,9 @@ fun PhotoGrid(
 fun PhotoPagerDialog(
     session: DetailSession<PhotoEntity>,
     onDismiss: () -> Unit,
+    onDelete: (String) -> Unit = {},
+    deletedUri: String? = null,
+    onDeletedHandled: () -> Unit = {},
     parsePhoneNumbers: (String) -> List<com.photosearch.data.PhoneNumber>,
     parseTags: (String) -> List<com.photosearch.data.DetectedTag>
 ) {
@@ -620,8 +634,27 @@ fun PhotoPagerDialog(
     val clipboardManager = LocalClipboardManager.current
     var showDetails by remember { mutableStateOf(false) }
     // Swipe left/right = next/previous photo of the result list the user tapped from (same order as the grid)
-    val pagerState = androidx.compose.foundation.pager.rememberPagerState(initialPage = session.startIndex) { session.items.size }
+    // The viewer's own list: the snapshot, minus photos deleted from the viewer (v1.0.15)
+    var items by remember(session) { mutableStateOf(session.items) }
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(initialPage = session.startIndex) { items.size }
     var zoomed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(deletedUri) {
+        val d = deletedUri ?: return@LaunchedEffect
+        val idx = items.indexOfFirst { it.contentUri == d }
+        if (idx >= 0) {
+            val r = ViewerDelete.afterDelete(items, idx, { it.contentUri })
+            if (r.closed) {
+                onDismiss()
+            } else {
+                // Jump first (no animation) so the deleted page is never shown, then drop it from the list.
+                val samePage = idx == r.index
+                if (!samePage) pagerState.scrollToPage(r.index)
+                items = r.items
+            }
+        }
+        onDeletedHandled()
+    }
     
     // Full-screen dialog with photo and optional details overlay
     Dialog(
@@ -630,12 +663,12 @@ fun PhotoPagerDialog(
     ) {
         androidx.compose.foundation.pager.HorizontalPager(
             state = pagerState,
-            key = { session.items[it].contentUri },
+            key = { items[it].contentUri },
             beyondViewportPageCount = 1,
             userScrollEnabled = !zoomed,   // when zoomed, horizontal drags pan the image
             modifier = Modifier.fillMaxSize()
         ) { page ->
-        val photo = session.items[page]
+        val photo = items.getOrNull(page) ?: return@HorizontalPager
         Box(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -678,9 +711,25 @@ fun PhotoPagerDialog(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
                     modifier = Modifier.align(Alignment.CenterVertically)
                 ) {
-                    Text("${page + 1} / ${session.items.size}", modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                    Text("${page + 1} / ${items.size}", modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                 }
                 
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconButton(
+                    onClick = { onDelete(photo.contentUri) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "휴지통",
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.size(48.dp)
@@ -695,6 +744,7 @@ fun PhotoPagerDialog(
                             modifier = Modifier.padding(12.dp)
                         )
                     }
+                }
                 }
             }
             
