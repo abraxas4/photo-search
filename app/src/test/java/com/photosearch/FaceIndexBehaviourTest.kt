@@ -174,14 +174,13 @@ class FaceIndexBehaviourTest {
         assertTrue(weak !in ids)
         assertTrue(plan.moves.all { it.picked || it.simTarget >= FaceConfig.FACE_AUTO_ASSIGN_SIM })
 
-        fi.applyMove(plan, excluded = setOf(good[1]))
+        fi.applyMove(plan, excluded = setOf(good[1]), learnExcluded = true)
         assertEquals(tgt, faces.getFace(good[0])!!.personId)
         assertEquals(src, faces.getFace(good[1])!!.personId)                   // excluded: stays
         assertEquals(0, faces.getFace(good[1])!!.confirmed)                    // v1.0.18: excluded from target, NOT confirmed as source anchor
-        // v1.0.23: the excluded face is not learned as '아님' for the target, so a later move may propose it again
-        assertTrue(faces.getRejectsForPerson(tgt).none { it.faceId == good[1] })
+        // a later move from the same person never takes the excluded face
         val again = fi.planMove(faces.getFacesForPerson(src).first { it.photoUri.startsWith("m") }.id, tgt)!!
-        assertTrue(good[1] in again.moves.map { it.faceId })
+        assertTrue(good[1] !in again.moves.map { it.faceId })
     }
 
     @Test

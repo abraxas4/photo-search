@@ -180,8 +180,8 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun applyMove(plan: FaceIndex.MovePlan, excluded: Set<Long>, done: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
-        try { faces.applyMove(plan, excluded); withContext(Dispatchers.Main) { done() } } catch (e: Exception) { AppLogger.e("People", "move failed", e) }
+    fun applyMove(plan: FaceIndex.MovePlan, excluded: Set<Long>, learnExcluded: Boolean, done: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        try { faces.applyMove(plan, excluded, learnExcluded = learnExcluded); withContext(Dispatchers.Main) { done() } } catch (e: Exception) { AppLogger.e("People", "move failed", e) }
     }
 }
 
@@ -267,6 +267,15 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     LaunchedEffect(people, legacyRefresh) { anchorCounts = vm.anchorCounts() }
     var backupsRefreshKey by remember { mutableStateOf(0) }
     var confirmRestore by remember { mutableStateOf<java.io.File?>(null) }
+    var restoreFailureNotice by remember { mutableStateOf<String?>(null) }
+    restoreFailureNotice?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { restoreFailureNotice = null },
+            title = { Text("복원 실패") },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { restoreFailureNotice = null; backupsRefreshKey++ }) { Text("확인") } }
+        )
+    }
     var pendingExportFile by remember { mutableStateOf<java.io.File?>(null) }
     var warnExport by remember { mutableStateOf(false) }
     var confirmImportRestore by remember { mutableStateOf<java.io.File?>(null) }
@@ -588,7 +597,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                     legacyMovePlan = null
                     val excluded = along.map { it.faceId }.filter { it !in checkedAlong }.toSet()
                     AppLogger.i("People", "FACE_LEGACY_MOVE_PREVIEW: picked ${mp.pickedFaceId}, move-along ${along.size} shown, ${checkedAlong.size} checked by user, ${excluded.size} not moved")
-                    vm.applyMove(mp, excluded) {
+                    vm.applyMove(mp, excluded, learnExcluded = false) {
                         scope.launch { legacyList = vm.legacyFaces(); legacyRefresh++ }
                         notify(if (checkedAlong.isEmpty()) "고른 얼굴만 옮겼어요" else "${checkedAlong.size + 1}개 옮겼어요")
                     }
@@ -693,7 +702,8 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                 TextButton(onClick = {
                     confirmImportRestore = null
                     vm.restoreBackup(file) { ok ->
-                        notify(if (ok) "가져온 백업으로 복원했어요" else "복원에 실패했어요. 로그를 확인해 주세요.")
+                        if (!ok && com.photosearch.utils.DbBackup.lastRestoreFailureMessage != null) restoreFailureNotice = com.photosearch.utils.DbBackup.lastRestoreFailureMessage
+                        else notify(if (ok) "가져온 백업으로 복원했어요" else "복원에 실패했어요. 로그를 확인해 주세요.")
                     }
                 }) { Text("복원") }
             },
@@ -710,7 +720,8 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                 TextButton(onClick = {
                     confirmRestore = null
                     vm.restoreBackup(file) { ok ->
-                        notify(if (ok) "DB를 복원했어요. 앱을 다시 실행해 주세요." else "백업 복원에 실패했어요. 로그를 확인해 주세요.")
+                        if (!ok && com.photosearch.utils.DbBackup.lastRestoreFailureMessage != null) restoreFailureNotice = com.photosearch.utils.DbBackup.lastRestoreFailureMessage
+                        else notify(if (ok) "DB를 복원했어요. 앱을 다시 실행해 주세요." else "백업 복원에 실패했어요. 로그를 확인해 주세요.")
                     }
                 }) { Text("복원") }
             },
@@ -1057,7 +1068,7 @@ fun PersonDetailScreen(
                     plan = null
                     val ex = excluded
                     AppLogger.i("People", "FACE_REASSIGN_PREVIEW: ${pl.moves.size} proposed, ${ex.size} excluded, ${moving.size} confirmed")
-                    vm.applyMove(pl, ex) { notify("${targetName}로 ${movingPhotos}장 옮김") }
+                    vm.applyMove(pl, ex, learnExcluded = true) { notify("${targetName}로 ${movingPhotos}장 옮김") }
                 }) { Text("옮기기") }
             },
             dismissButton = { TextButton(onClick = { plan = null }) { Text("취소") } }

@@ -810,23 +810,26 @@ class FaceIndex private constructor(private val context: Context) {
     /**
      * Applies a [planMove] result. The picked face becomes user-confirmed.
      * v1.0.16: ONLY the explicitly picked face (not move-along faces) is added to source's "아님" reject list
-     * (FACE_MOVEALONG_NOT_REJECTED). Excluded faces stay confirmed on source and are learned as not target.
+     * (FACE_MOVEALONG_NOT_REJECTED).
+     * v1.0.24: learnExcluded=true (People screen: user tapped faces to exclude them) learns those faces as not target.
+     * learnExcluded=false (legacy review: move-along faces left unchecked) keeps them on the source without learning.
      */
-    suspend fun applyMove(plan: MovePlan, excluded: Set<Long> = emptySet()) = mutex.withLock {
+    suspend fun applyMove(plan: MovePlan, excluded: Set<Long> = emptySet(), learnExcluded: Boolean = false) = mutex.withLock {
         val c = clusters()
         val target = dao.getPerson(plan.targetId) ?: return@withLock
         val source = dao.getPerson(plan.sourceId)
         val learnSource = source != null && source.unsorted == 0
         val now = System.currentTimeMillis()
-        var learned = 0; var forgotten = 0; var moveAlongNotRejected = 0; var excludedKept = 0
+        var learned = 0; var forgotten = 0; var moveAlongNotRejected = 0; var excludedKept = 0; var excludedLearned = 0
         val moving = plan.moves.filter { it.picked || it.faceId !in excluded }
         runInTransaction {
         for (m in plan.moves) if (!m.picked && m.faceId in excluded) {
             val f = dao.getFace(m.faceId) ?: continue
             if (f.personId != plan.sourceId) continue
             // v1.0.18: Do NOT call dao.setConfirmed(f.id)! Excluding from target only means "not target", NOT "confirmed as source".
-            // v1.0.23: an unchecked move-along face is NOT learned as '아님' for the target (agreed design: only the
-            // explicitly picked face is learned). It just stays on the source person.
+            // v1.0.24: only faces the user explicitly excluded are learned as '아님' for the target.
+            // An unchecked move-along face just stays on the source person.
+            if (learnExcluded && learnReject(c, plan.targetId, f, now)) { learned++; excludedLearned++ }
             recordAssignmentForFace(f, plan.sourceId, source = "manual", path = "MOVE_EXCLUDED_KEPT", bestSim = m.simSource, secondBestSim = m.simTarget, secondBestPersonId = plan.targetId, now = now)
             excludedKept++
         }
@@ -869,14 +872,20 @@ class FaceIndex private constructor(private val context: Context) {
         }
         AppLogger.i("FaceIndex", "FACE_REASSIGN_SUMMARY: ${moving.size} faces in ${moving.map { it.photoUri }.distinct().size} photos (${plan.moves.size - moving.size} excluded) moved ${plan.sourceId} -> ${plan.targetId}")
         if (excludedKept > 0) {
-            AppLogger.i("FaceIndex", "FACE_MOVE_UNCHECKED_NOT_LEARNED: $excludedKept unchecked move-along faces stayed on person $plan.sourceId and were NOT learned as '아님' for person $plan.targetId")
+            if (learnExcluded) {
+                AppLogger.i("FaceIndex", "FACE_MOVE_EXCLUDED_LEARNED: $excludedKept faces explicitly excluded by the user stayed on person ${plan.sourceId}; +$excludedLearned learned as '아님' for person ${plan.targetId}")
+            } else {
+                AppLogger.i("FaceIndex", "FACE_MOVE_UNCHECKED_NOT_LEARNED: $excludedKept unchecked move-along faces stayed on person ${plan.sourceId} and were NOT learned as '아님' for person ${plan.targetId}")
+            }
         }
-        AppLogger.i("FaceIndex", "FACE_MOVE_LEARNED_SUMMARY: learned '아님' +$learned (only the explicitly picked face, on source $plan.sourceId if it is not the unsorted bucket), forgot -$forgotten on target $plan.targetId; ${learnedNote(c, plan.sourceId)}; ${learnedNote(c, plan.targetId)}")
+        val pickedLearned = learned - excludedLearned
+        AppLogger.i("FaceIndex", "FACE_MOVE_LEARNED_SUMMARY: learned '아님' +$learned (picked face on source ${plan.sourceId}: +$pickedLearned; explicitly excluded faces on target ${plan.targetId}: +$excludedLearned; learnExcluded=$learnExcluded), forgot -$forgotten on target ${plan.targetId}; ${learnedNote(c, plan.sourceId)}; ${learnedNote(c, plan.targetId)}")
         deleteIfEmptyUnnamed(plan.sourceId)
         refreshPhotos(moving.map { it.photoUri })
         }
         if (excludedKept > 0) {
-            AppLogger.i("FaceIndex", "FACE_MOVE_EXCLUDED_NOT_CONFIRMED: $excludedKept excluded faces kept on person ${plan.sourceId} without confirming (not learned as '아님' for person ${plan.targetId}, v1.0.23)")
+            val excludedNote = if (learnExcluded) "explicitly excluded by the user; +$excludedLearned learned as '아님' for person ${plan.targetId}" else "left unchecked; not learned as '아님' for person ${plan.targetId}"
+            AppLogger.i("FaceIndex", "FACE_MOVE_EXCLUDED_NOT_CONFIRMED: $excludedKept excluded faces kept on person ${plan.sourceId} without confirming ($excludedNote)")
         }
     }
 

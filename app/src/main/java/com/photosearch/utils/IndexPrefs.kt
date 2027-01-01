@@ -61,6 +61,32 @@ object IndexPrefs {
         _rotatedPending.value = false
     }
 
+    /** v1.0.24: snapshot of the indexing preferences that syncAfterRestore changes. */
+    fun snapshotForRestore(context: Context): Map<String, Any?> {
+        val all = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
+        return listOf(KEY_TARGET_GEN, KEY_ROTATED_REINDEX, KEY_PLACE_ALIAS_VER, KEY_COUNTRY_ALIAS_VER, KEY_TEXT_NORM_VER)
+            .associateWith { all[it] }
+    }
+
+    /** v1.0.24: puts back the indexing preferences after an automatic rollback. Still published only after unlock. */
+    fun rollbackRestore(context: Context, snapshot: Map<String, Any?>) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val ed = prefs.edit()
+        for ((k, v) in snapshot) {
+            when (v) {
+                null -> ed.remove(k)
+                is Int -> ed.putInt(k, v)
+                is Boolean -> ed.putBoolean(k, v)
+                else -> AppLogger.w("IndexPrefs", "FACE_DB_RESTORE_ROLLBACK_PREF_SKIPPED: unexpected type for $k")
+            }
+        }
+        ed.commit()
+        pendingTargetValue = prefs.getInt(KEY_TARGET_GEN, 0)
+        pendingTargetPublish = true
+        _rotatedPending.value = prefs.getBoolean(KEY_ROTATED_REINDEX, false)
+        AppLogger.i("IndexPrefs", "FACE_DB_RESTORE_ROLLBACK_PREFS: previous indexing preferences restored (full_reindex_target_gen=$pendingTargetValue)")
+    }
+
     @Volatile private var pendingTargetPublish = false
     @Volatile private var pendingTargetValue = 0
 

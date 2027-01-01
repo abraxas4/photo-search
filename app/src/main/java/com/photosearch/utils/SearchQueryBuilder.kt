@@ -61,7 +61,8 @@ object SearchQueryBuilder {
          * v1.0.21: for a month term ("3월", "03월", "3월15일", "1월에"), regex the photo text must match, e.g. (?<!\d)0?3월.
          * LIKE candidates are filtered with it so "3월" finds OCR "2024년3월15일"/"03월" while "1월에" does not find "11월".
          */
-        val monthPattern: Regex? = null
+        val monthPattern: Regex? = null,
+        val literalDigitBoundary: Boolean = false
     )
 
     data class QueryPlan(
@@ -252,7 +253,10 @@ object SearchQueryBuilder {
 
         // v1.0.21: month terms use FTS tokens PLUS substring LIKE, and the LIKE candidates are filtered by monthPattern
         // (v1.0.20 dropped LIKE, so OCR "2024년3월15일" and "03월" were missed; plain LIKE '%1월%' would match "11월").
-        val monthPattern = monthPatternFor(original) ?: stripped?.let { monthPatternFor(it) }
+        val exactMonthPattern = monthPatternFor(original) ?: stripped?.let { monthPatternFor(it) }
+        // v1.0.24: as-typed month-like tokens ("1월초") are not expanded, but must not match inside a longer number ("11월초").
+        val boundaryGuard = if (exactMonthPattern == null) monthLeadGuard(original, stripped) else null
+        val monthPattern = exactMonthPattern ?: boundaryGuard
         // v1.0.22: spelling variants of month terms as LIKE candidates (then filtered by monthPattern):
         // "03월" also looks for "3월"; "3월15일" also looks for "3월 15일", "03월15일", "3월 15일" ...
         if (monthPattern != null) {
@@ -268,7 +272,8 @@ object SearchQueryBuilder {
             ftsQuery = ftsParts.takeIf { it.isNotEmpty() }?.joinToString(" OR "),
             likeTerms = likes,
             tagLabels = tagLabelParts.toList(),
-            monthPattern = monthPattern
+            monthPattern = monthPattern,
+            literalDigitBoundary = boundaryGuard != null
         )
     }
 
@@ -289,6 +294,16 @@ object SearchQueryBuilder {
         val day = m.groupValues[2]
         val dayPart = if (day.isNotEmpty()) "\\s*0?${day.trimStart('0').ifEmpty { "0" }}일" else ""
         return Regex("(?<!\\d)0?${month}월${dayPart}")
+    }
+
+    private val MONTH_LIKE_LEAD = Regex("""^\d+월""")
+
+    /** v1.0.24: digit-boundary filter for a as-typed token that starts with digits + 월 but is not an exact month term. */
+    fun monthLeadGuard(term: String, stripped: String? = null): Regex? {
+        if (!MONTH_LIKE_LEAD.containsMatchIn(term)) return null
+        val forms = listOfNotNull(term, stripped?.takeIf { MONTH_LIKE_LEAD.containsMatchIn(it) }).distinct()
+        AppLogger.d("SearchQueryBuilder", "SEARCH_MONTH_LITERAL_BOUNDARY: '$term' searched as typed; matches preceded by a digit will be dropped")
+        return Regex("""(?<!\d)(?:""" + forms.joinToString("|") { Regex.escape(it) } + ")", RegexOption.IGNORE_CASE)
     }
 
     /** v1.0.22: LIKE spellings for a month term: leading zero on month/day toggled, optional space before the day. */

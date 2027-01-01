@@ -185,7 +185,11 @@ class PhotoRepository(
                         mp.containsMatchIn(p.searchText)
                 }
                 if (kept.size != before) {
-                    AppLogger.i("PhotoRepository", "SEARCH_MONTH_FILTER: term='${tg.rawTerm}' pattern=/${mp.pattern}/ dropped ${before - kept.size} of $before candidates (other month numbers)")
+                    if (tg.literalDigitBoundary) {
+                        AppLogger.i("PhotoRepository", "SEARCH_MONTH_BOUNDARY_FILTER: term='${tg.rawTerm}' dropped ${before - kept.size} of $before candidates (no occurrence of the typed token that is not preceded by a digit)")
+                    } else {
+                        AppLogger.i("PhotoRepository", "SEARCH_MONTH_FILTER: term='${tg.rawTerm}' pattern=/${mp.pattern}/ dropped ${before - kept.size} of $before candidates (other month numbers)")
+                    }
                     unionMap.clear()
                     kept.forEach { unionMap[it.contentUri] = it }
                 }

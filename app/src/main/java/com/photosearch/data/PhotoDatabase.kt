@@ -395,6 +395,19 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+        /** v1.0.24: drops a DB instance that failed to open, always clearing INSTANCE even if closing it fails. */
+        fun discardInstanceForRestore() {
+            synchronized(this) {
+                try {
+                    INSTANCE?.close()
+                } catch (e: Exception) {
+                    com.photosearch.utils.AppLogger.w("PhotoDatabase", "FACE_DB_RESTORE_ROLLBACK: closing the failed DB instance: ${e.javaClass.simpleName}: ${e.message}")
+                } finally {
+                    INSTANCE = null
+                }
+            }
+        }
+
         fun closeInstance() {
             waitWhileRestoring("closeInstance")
             synchronized(this) {

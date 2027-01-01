@@ -329,6 +329,7 @@ object DbBackup {
      * saves a safety copy of the current DB, replaces the DB and deletes stale WAL/SHM sidecars.
      */
     fun restoreBackup(context: Context, backupFile: File, dbName: String = DB_NAME): Boolean {
+        if (!restoreMutex.isLocked) lastRestoreFailureMessage = null
         if (!backupFile.exists() || backupFile.length() == 0L) {
             AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: backup file missing or empty: ${backupFile.absolutePath}")
             return false
@@ -345,6 +346,10 @@ object DbBackup {
             return false
         }
         restoreClosed = false
+        restoreSafety = null
+        restoreSwapped = false
+        restorePrefs = null
+        lastRestoreFailureMessage = null
         var result = false
         try {
             result = restoreLocked(context, backupFile, dbName)
@@ -357,6 +362,8 @@ object DbBackup {
                 if (restoreClosed && !PhotoDatabase.openAfterRestore(context)) {
                     AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: restored DB could not be opened/migrated after the swap; reporting restore as failed")
                     result = false
+                    // v1.0.24: automatically put the previous DB back before unlocking.
+                    rollbackAfterOpenFailure(context, dbName)
                 }
                 PhotoDatabase.endRestore(notifyScreens = restoreClosed)
             }
@@ -380,6 +387,7 @@ object DbBackup {
             val liveFile = context.getDatabasePath(dbName)
             liveFile.parentFile?.mkdirs()
             if (liveFile.exists() && liveFile.length() > 0L) {
+                restorePrefs = IndexPrefs.snapshotForRestore(context.applicationContext)
                 val safety = prepareDestFile(context, "pre_restore_safety")
                 try {
                     SQLiteDatabase.openDatabase(
@@ -390,6 +398,7 @@ object DbBackup {
                 } catch (_: Exception) {
                     liveFile.copyTo(safety, overwrite = true)
                 }
+                restoreSafety = safety
             }
             // v1.0.20: atomic swap: copy to a temp file in the same directory, fsync, then rename over the live DB.
             File(liveFile.path + "-wal").delete()
@@ -402,6 +411,7 @@ object DbBackup {
                     out.fd.sync()
                 }
             }
+            restoreSwapped = true
             try {
                 java.nio.file.Files.move(tmp.toPath(), liveFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             } catch (e: Exception) {
@@ -432,8 +442,52 @@ object DbBackup {
         }
     }
 
+    /** v1.0.24: user-facing message when the restored DB failed to open; null for other outcomes. */
+    @Volatile var lastRestoreFailureMessage: String? = null
+        private set
+
+    private fun rollbackAfterOpenFailure(context: Context, dbName: String) {
+        val safety = restoreSafety
+        if (!restoreSwapped || safety == null || !safety.exists() || safety.length() == 0L) {
+            AppLogger.e("DbBackup", "FACE_DB_RESTORE_ROLLBACK_SKIPPED: no pre_restore_safety copy for this restore (swapped=$restoreSwapped)")
+            lastRestoreFailureMessage = "복원한 DB를 열 수 없었어요. 이번 복원에서 만든 이전 DB의 안전 사본(pre_restore_safety)을 찾지 못해 자동으로 되돌리지 못했어요. 로그를 확인해 주세요."
+            return
+        }
+        AppLogger.w("DbBackup", "FACE_DB_RESTORE_ROLLBACK_START: automatically restoring previous DB from ${safety.name}")
+        var copied = false
+        try {
+            PhotoDatabase.discardInstanceForRestore()
+            val liveFile = context.getDatabasePath(dbName)
+            val tmp = File(liveFile.parentFile, liveFile.name + ".rollback_tmp")
+            java.io.FileInputStream(safety).use { ins ->
+                java.io.FileOutputStream(tmp).use { out ->
+                    ins.copyTo(out)
+                    out.flush()
+                    out.fd.sync()
+                }
+            }
+            File(liveFile.path + "-wal").delete()
+            File(liveFile.path + "-shm").delete()
+            java.nio.file.Files.move(tmp.toPath(), liveFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            File(liveFile.path + "-wal").delete()
+            File(liveFile.path + "-shm").delete()
+            copied = true
+            restorePrefs?.let { IndexPrefs.rollbackRestore(context.applicationContext, it) }
+            FaceIndex.resetCacheIfInitialized()
+            if (!PhotoDatabase.openAfterRestore(context)) throw IllegalStateException("previous DB could not be opened after rollback")
+            AppLogger.i("DbBackup", "FACE_DB_RESTORE_ROLLBACK_DONE: previous DB restored automatically from ${safety.name} and opened; safety copy kept")
+            lastRestoreFailureMessage = "복원하려던 DB를 열 수 없어서 복원 실패로 처리했어요. 이전 DB는 안전 사본 '${safety.name}'(pre_restore_safety)에 보관되어 있으며, 그 사본으로 이전 DB를 자동으로 되돌렸어요."
+        } catch (e: Exception) {
+            AppLogger.e("DbBackup", "FACE_DB_RESTORE_ROLLBACK_FAILED: copied=$copied, safety=${safety.name}: ${e.javaClass.simpleName}: ${e.message}", e)
+            lastRestoreFailureMessage = "복원하려던 DB를 열 수 없었고, 이전 DB로 자동으로 되돌리는 것도 실패했어요. 이전 DB는 안전 사본 '${safety.name}'(pre_restore_safety)에 보관되어 있어요. 백업 목록에서 이 사본으로 복원해 주세요."
+        }
+    }
+
     private val restoreMutex = java.util.concurrent.locks.ReentrantLock()
     @Volatile private var restoreClosed = false
+    private var restoreSafety: File? = null
+    private var restoreSwapped = false
+    private var restorePrefs: Map<String, Any?>? = null
 
     private data class DbMeta(val userVersion: Int, val faceCount: Int)
 
