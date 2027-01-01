@@ -12,7 +12,6 @@ import com.photosearch.utils.DbBackup
 import androidx.room.withTransaction
 import com.photosearch.utils.IndexPrefs
 import com.photosearch.utils.Limits
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.sync.Mutex
@@ -58,48 +57,39 @@ class FaceIndex private constructor(private val context: Context) {
             return if (union <= 0f) 0f else interArea / union
         }
 
-        /** Euclidean distance between normalized box centers (0..sqrt(2)). */
-        fun boxCenterDist(a: FaceEntity, f: DetectedFace): Float {
-            val ax = (a.boxLeft + a.boxRight) * 0.5f
-            val ay = (a.boxTop + a.boxBottom) * 0.5f
-            val fx = (f.left + f.right) * 0.5f
-            val fy = (f.top + f.bottom) * 0.5f
-            return hypot((ax - fx).toDouble(), (ay - fy).toDouble()).toFloat()
-        }
+        /** One accepted 1:1 pair of the reindex matching. */
+        data class FaceMatch(val old: FaceEntity, val detIndex: Int, val iou: Float)
 
         /**
-         * 1:1 greedy matching of [oldFaces] to [detected] (subset [availableDetIndices]) using best IoU
-         * (>= [minIoU]) or center distance (<= [maxCenterDist]). Returns map: detIndex -> oldFace.
+         * v1.0.19: 1:1 matching of ALL [oldFaces] of one photo to [detected] by IoU only.
+         * Pairs are taken in descending IoU order (greedy; ties -> lower old index, then lower detection index),
+         * each old face and each detection is used at most once, and a pair is accepted only if
+         * IoU >= [minIoU] ([Limits.FACE_REINDEX_MATCH_MIN_IOU]). The v1.0.18 center-distance fallback is removed:
+         * it could give a confirmed face's name to a neighbour standing next to it.
+         * Returns detIndex -> FaceMatch.
          */
         fun matchOldToDetected(
             oldFaces: List<FaceEntity>,
             detected: List<DetectedFace>,
-            availableDetIndices: Set<Int> = detected.indices.toSet(),
-            minIoU: Float = Limits.FACE_REINDEX_MATCH_MIN_IOU,
-            maxCenterDist: Float = Limits.FACE_REINDEX_MATCH_MAX_CENTER_DIST
-        ): Map<Int, FaceEntity> {
-            data class PairScore(val oldIdx: Int, val detIdx: Int, val iou: Float, val dist: Float)
+            minIoU: Float = Limits.FACE_REINDEX_MATCH_MIN_IOU
+        ): Map<Int, FaceMatch> {
+            data class PairScore(val oldIdx: Int, val detIdx: Int, val iou: Float)
             val pairs = ArrayList<PairScore>()
             for (oi in oldFaces.indices) {
-                val old = oldFaces[oi]
-                for (di in availableDetIndices) {
-                    val det = detected[di]
-                    val iou = boxIoU(old, det)
-                    val dist = boxCenterDist(old, det)
-                    if (iou >= minIoU || dist <= maxCenterDist) {
-                        pairs.add(PairScore(oi, di, iou, dist))
-                    }
+                for (di in detected.indices) {
+                    val iou = boxIoU(oldFaces[oi], detected[di])
+                    if (iou >= minIoU) pairs.add(PairScore(oi, di, iou))
                 }
             }
-            pairs.sortWith(compareByDescending<PairScore> { it.iou }.thenBy { it.dist })
+            pairs.sortWith(compareByDescending<PairScore> { it.iou }.thenBy { it.oldIdx }.thenBy { it.detIdx })
             val usedOld = HashSet<Int>()
             val usedDet = HashSet<Int>()
-            val result = LinkedHashMap<Int, FaceEntity>()
+            val result = LinkedHashMap<Int, FaceMatch>()
             for (p in pairs) {
                 if (p.oldIdx in usedOld || p.detIdx in usedDet) continue
                 usedOld.add(p.oldIdx)
                 usedDet.add(p.detIdx)
-                result[p.detIdx] = oldFaces[p.oldIdx]
+                result[p.detIdx] = FaceMatch(oldFaces[p.oldIdx], p.detIdx, p.iou)
             }
             return result
         }
@@ -143,7 +133,7 @@ class FaceIndex private constructor(private val context: Context) {
         val named = persons.filter { it.name != null && it.unsorted == 0 }.map { it.id }.toHashSet()
         val bucket = persons.filter { it.unsorted == 1 }.map { it.id }.toHashSet()
         val rows = dao.getAllFaceEmbeddings()
-        rows.filter { it.aligned == 1 && it.personId !in bucket && (it.personId in named || it.confirmed == 1 || it.photoGen >= gen) }
+        rows.filter { it.orphaned == 0 && it.aligned == 1 && it.personId !in bucket && (it.personId in named || it.confirmed == 1 || it.photoGen >= gen) }
             .groupBy { it.personId }
             .forEach { (pid, rs) ->
                 c.put(pid, pid in named, rs.map { FaceClustering.fromBytes(it.embedding) })
@@ -235,7 +225,7 @@ class FaceIndex private constructor(private val context: Context) {
 
     /** Adds every face of [personId] that is not yet counted (a person just got a name -> all its faces become evidence). */
     private suspend fun includeAll(c: FaceClustering, personId: Long) {
-        for (f in dao.getFacesForPerson(personId)) if (f.aligned == 1 && inCache.add(f.id)) c.add(personId, FaceClustering.fromBytes(f.embedding))
+        for (f in dao.getFacesForPerson(personId)) if (f.orphaned == 0 && f.aligned == 1 && inCache.add(f.id)) c.add(personId, FaceClustering.fromBytes(f.embedding))
     }
 
     private fun cacheSubtract(c: FaceClustering, f: FaceEntity) {
@@ -310,49 +300,80 @@ class FaceIndex private constructor(private val context: Context) {
         val c = clusters()
         val old = dao.getFacesForPhoto(uri)
         val now = System.currentTimeMillis()
-        // v1.0.18: Match old faces to new detections by best IoU / center distance (1:1, confirmed first).
+        // v1.0.19: ALL old faces of this photo (confirmed incl. orphaned, and eligible unconfirmed) are matched
+        // together, 1:1, by IoU only (no center distance, confirmed faces get no priority).
         val validPersons = dao.getAllPersons().associateBy { it.id }
         val confirmedOld = old.filter { it.confirmed == 1 && it.personId in validPersons }
         val unconfirmedOld = old.filter { it.confirmed == 0 }
-
-        val confirmedMatches = matchOldToDetected(confirmedOld, detected)
-        val remainingDetIndices = detected.indices.filter { it !in confirmedMatches }.toSet()
         val eligibleUnconfirmed = unconfirmedOld.filter {
             val p = validPersons[it.personId]
             p != null && p.unsorted == 0
         }
-        val unconfirmedMatches = matchOldToDetected(eligibleUnconfirmed, detected, remainingDetIndices)
-
-        val matchedConfirmedIds = confirmedMatches.values.map { it.id }.toHashSet()
-        val unmatchedConfirmed = confirmedOld.filter { it.id !in matchedConfirmedIds }
+        val candidates = confirmedOld + eligibleUnconfirmed
+        val matches = matchOldToDetected(candidates, detected)
+        val matchedOldIds = matches.values.map { it.old.id }.toHashSet()
+        val confirmedMatches = matches.filterValues { it.old.confirmed == 1 }
+        val unconfirmedMatches = matches.filterValues { it.old.confirmed == 0 }.mapValues { it.value.old }
+        val unmatchedConfirmed = confirmedOld.filter { it.id !in matchedOldIds }
         val matchedUnconfirmedIds = unconfirmedMatches.values.map { it.id }.toHashSet()
         val toDeleteUnconfirmed = unconfirmedOld.filter { it.id !in matchedUnconfirmedIds }
+
+        if (old.isNotEmpty() || detected.isNotEmpty()) {
+            for (cand in candidates) {
+                val m = matches.values.firstOrNull { it.old.id == cand.id }
+                if (m != null) {
+                    val det = detected[m.detIndex]
+                    val sim = if (cand.aligned == 1 && det.aligned) FaceClustering.cosine(FaceClustering.fromBytes(cand.embedding), det.embedding) else Float.NaN
+                    AppLogger.d(
+                        "FaceIndex",
+                        "FACE_REINDEX_MATCH: $uri old face ${cand.id} (person ${cand.personId}, confirmed=${cand.confirmed}, orphaned=${cand.orphaned}) -> detection ${m.detIndex} " +
+                            "iou=${"%.3f".format(m.iou)} oldNewSim=${if (sim.isNaN()) "n/a" else "%.3f".format(sim)} (IoU-only 1:1, minIoU=${Limits.FACE_REINDEX_MATCH_MIN_IOU})"
+                    )
+                } else {
+                    val bestIou = detected.maxOfOrNull { boxIoU(cand, it) } ?: 0f
+                    AppLogger.d(
+                        "FaceIndex",
+                        "FACE_REINDEX_UNMATCHED: $uri old face ${cand.id} (person ${cand.personId}, confirmed=${cand.confirmed}, orphaned=${cand.orphaned}) " +
+                            "bestIoU=${"%.3f".format(bestIou)} < minIoU=${Limits.FACE_REINDEX_MATCH_MIN_IOU} -> " +
+                            if (cand.confirmed == 1) "keep as orphaned (never renamed onto a neighbour)" else "delete (unconfirmed)"
+                    )
+                }
+            }
+        }
 
         var unsorted = 0; var confirmedKept = 0; var confirmedOrphaned = 0
         var reindexKept = 0; var deferredMove = 0
         var autoAssign = 0; var joined = 0; var createdNew = 0; var rejectBlocked = 0
+        var orphanReused = 0
         var existingAssignmentChanged = false
 
         runInTransaction {
             // 1. Update matched faces & insert brand-new detected faces
             for (di in detected.indices) {
                 val f = detected[di]
-                val keep = confirmedMatches[di]
+                val keep = confirmedMatches[di]?.old
                 if (keep != null) {
                     val prevSource = dao.getLatestAssignmentForFace(keep.id)?.source
                     val preservedSource = if (prevSource == "legacy_confirmed") "legacy_confirmed" else "manual"
+                    val wasOrphan = keep.orphaned == 1
                     cacheSubtract(c, keep)
+                    // In-place update keeps the faceId and writes the NEW box, embedding and aligned flag (orphaned -> 0).
                     dao.updateFaceGeometry(
                         faceId = keep.id,
                         left = f.left, top = f.top, right = f.right, bottom = f.bottom,
                         embedding = FaceClustering.toBytes(f.embedding),
                         aligned = if (f.aligned) 1 else 0
                     )
+                    // Cluster mean now uses the new embedding (old one was subtracted above).
                     if (f.aligned && !isUnsorted(keep.personId)) { c.add(keep.personId, f.embedding); inCache.add(keep.id) }
                     recordAssignment(
-                        keep.id, keep.personId, source = preservedSource, path = "CONFIRMED_KEPT", now = now,
+                        keep.id, keep.personId, source = preservedSource, path = if (wasOrphan) "ORPHAN_REUSED" else "CONFIRMED_KEPT", now = now,
                         photoUri = uri, boxLeft = f.left, boxTop = f.top, boxRight = f.right, boxBottom = f.bottom
                     )
+                    if (wasOrphan) {
+                        orphanReused++
+                        AppLogger.i("FaceIndex", "FACE_ORPHAN_REUSED: $uri orphaned confirmed face ${keep.id} (person ${keep.personId}) matched detection $di by IoU=${"%.3f".format(confirmedMatches[di]!!.iou)}; same row reused (orphaned=0), no duplicate")
+                    }
                     confirmedKept++
                     continue
                 }
@@ -430,10 +451,13 @@ class FaceIndex private constructor(private val context: Context) {
                 )
             }
 
-            // 2. NEVER delete unmatched user-confirmed faces: mark them as orphaned and keep them in DB & cache.
+            // 2. NEVER delete unmatched user-confirmed faces: mark them orphaned, keep the row, but take them out of
+            //    the clustering evidence so an orphan and a newly detected copy of the same face never both count.
             for (u in unmatchedConfirmed) {
                 val prevSource = dao.getLatestAssignmentForFace(u.id)?.source
                 val preservedSource = if (prevSource == "legacy_confirmed") "legacy_confirmed" else "manual"
+                val wasInCache = inCache.contains(u.id)
+                cacheSubtract(c, u)
                 dao.markFaceOrphaned(u.id)
                 recordAssignmentForFace(
                     f = u,
@@ -443,12 +467,13 @@ class FaceIndex private constructor(private val context: Context) {
                     now = now
                 )
                 confirmedOrphaned++
+                AppLogger.i("FaceIndex", "FACE_ORPHAN_NOT_ANCHOR: $uri confirmed face ${u.id} (person ${u.personId}) not re-detected; kept as orphaned, excluded from anchors and cluster evidence (wasInCache=$wasInCache)")
             }
             if (confirmedOrphaned > 0) {
                 AppLogger.w(
                     "FaceIndex",
-                    "FACE_CONFIRMED_KEPT_UNMATCHED: $confirmedOrphaned user-confirmed faces in $uri had no matching detection " +
-                        "(kept as orphaned, never deleted; minIoU=${Limits.FACE_REINDEX_MATCH_MIN_IOU}, maxCenterDist=${Limits.FACE_REINDEX_MATCH_MAX_CENTER_DIST})"
+                    "FACE_CONFIRMED_KEPT_UNMATCHED: $confirmedOrphaned user-confirmed faces in $uri had no IoU match " +
+                        "(kept as orphaned, never deleted, not used as anchors; minIoU=${Limits.FACE_REINDEX_MATCH_MIN_IOU})"
                 )
             }
 
@@ -474,7 +499,7 @@ class FaceIndex private constructor(private val context: Context) {
             AppLogger.d(
                 "FaceIndex",
                 "FACES_SUMMARY: $uri -> ${detected.size} faces (auto=$autoAssign, join=$joined, new=$createdNew, " +
-                    "kept=$confirmedKept, orphaned=$confirmedOrphaned, reindexKept=$reindexKept, deferredMove=$deferredMove, " +
+                    "kept=$confirmedKept, orphanReused=$orphanReused, orphaned=$confirmedOrphaned, reindexKept=$reindexKept, deferredMove=$deferredMove, " +
                     "unsorted=$unsorted, rejectBlocked=$rejectBlocked, deletedUnconfirmed=${toDeleteUnconfirmed.size})"
             )
         }
@@ -496,6 +521,7 @@ class FaceIndex private constructor(private val context: Context) {
         val f = dao.getFace(faceId) ?: return@withLock
         if (isUnsorted(f.personId)) return@withLock
         dao.setConfirmed(faceId)
+        if (f.orphaned == 1) dao.clearFaceOrphaned(faceId) // v1.0.19: the user confirmed it by hand -> it is evidence again
         if (f.aligned == 1 && inCache.add(f.id)) c.add(f.personId, FaceClustering.fromBytes(f.embedding))
         recordAssignmentForFace(f, f.personId, source = "manual", path = "MANUAL_CONFIRM")
         AppLogger.i("FaceIndex", "FACE_CONFIRMED: face $faceId confirmed on person ${f.personId}")
@@ -990,13 +1016,27 @@ class FaceIndex private constructor(private val context: Context) {
         val allFaces = dao.getAllFaces()
         val rejects = dao.getAllRejects().groupBy { it.personId }
         val ref = FaceClustering()
+        val moveExcludedConfirmed = dao.getMoveExcludedConfirmedFaceIds().toHashSet()
         val anchoredNamedIds = HashSet<Long>()
         val anchorsPerPerson = LinkedHashMap<Long, Pair<String, Int>>()
         var anchorsCount = 0
         var skippedNoAnchor = 0
         for (p in persons) {
             if (p.unsorted == 1 || p.name.isNullOrBlank()) continue
-            val confirmed = allFaces.filter { it.personId == p.id && it.confirmed == 1 && it.aligned == 1 }
+            val confirmedAll = allFaces.filter { it.personId == p.id && it.confirmed == 1 && it.aligned == 1 }
+            // v1.0.19: orphaned confirmed faces (not re-detected) and faces confirmed only because they were
+            // excluded from a move in v1.0.16/17 (provenance MOVE_EXCLUDED_CONFIRMED, never confirmed by hand later)
+            // are NOT anchors.
+            val orphanAnchors = confirmedAll.filter { it.orphaned == 1 }
+            val excludedAnchors = confirmedAll.filter { it.orphaned == 0 && it.id in moveExcludedConfirmed }
+            val confirmed = confirmedAll.filter { it.orphaned == 0 && it.id !in moveExcludedConfirmed }
+            if (orphanAnchors.isNotEmpty() || excludedAnchors.isNotEmpty()) {
+                AppLogger.i(
+                    "FaceIndex",
+                    "FACE_ANCHOR_EXCLUDED: person ${p.id} '${p.name}': ${orphanAnchors.size} orphaned confirmed faces ${orphanAnchors.map { it.id }} and " +
+                        "${excludedAnchors.size} move-excluded confirmed faces ${excludedAnchors.map { it.id }} not used as anchors (anchors left=${confirmed.size})"
+                )
+            }
             if (confirmed.isEmpty()) {
                 skippedNoAnchor++
                 continue

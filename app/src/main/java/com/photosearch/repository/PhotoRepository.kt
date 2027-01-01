@@ -34,13 +34,20 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 class PhotoRepository(
-    private val photoDao: PhotoDao,
+    @Suppress("UNUSED_PARAMETER") photoDao: PhotoDao,
     private val contentResolver: ContentResolver,
     private val textRecognizer: TextRecognizer,
     private val objectDetector: ObjectDetector,
     private val context: Context
 ) {
     
+    /**
+     * v1.0.19: always the DAO of the CURRENT Room instance. After a restore the old instance is closed,
+     * so a DAO captured at construction would fail (or read the old DB).
+     */
+    private val photoDao: PhotoDao
+        get() = com.photosearch.data.PhotoDatabase.getInstance(context).photoDao()
+
     private val exifExtractor by lazy { ExifExtractor(context) }
     private val offlineGeocoder by lazy { OfflineGeocoder.shared(context) }
     private val landmarkFinder by lazy { LandmarkFinder.shared(context) }
@@ -79,7 +86,14 @@ class PhotoRepository(
     fun searchPhotos(query: String): Flow<List<PhotoEntity>> {
         if (query.isBlank()) return photoDao.getAllPhotos()
         // Re-runs whenever photos table changes (Room invalidation tracker triggers getIndexedCount()).
-        return photoDao.getIndexedCount().map {
+        // v1.0.19: while indexing, the photos table changes after every photo; coalesce those triggers BEFORE
+        // re-running the search (v1.0.17/18 only coalesced the displayed list, so the search itself still ran
+        // per photo). Reuses the existing RESULTS_DEBOUNCE_MS (no new limit).
+        return com.photosearch.ui.ResultListDebounce.run {
+            photoDao.getIndexedCount().throttleLatest { n ->
+                AppLogger.d("PhotoRepository", "SEARCH_RERUN_DEBOUNCED: '$query' $n index updates coalesced into 1 search re-run (RESULTS_DEBOUNCE_MS=${com.photosearch.ui.ResultListDebounce.RESULTS_DEBOUNCE_MS})")
+            }
+        }.map {
             searchPhotosOnce(query)
         }.flowOn(Dispatchers.IO)
     }

@@ -244,11 +244,16 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+        /** v1.0.19: incremented every time the Room instance is closed (restore), so screens re-subscribe to the new DB. */
+        private val _dbEpoch = kotlinx.coroutines.flow.MutableStateFlow(0)
+        val dbEpoch: kotlinx.coroutines.flow.StateFlow<Int> = _dbEpoch
+
         fun closeInstance() {
             synchronized(this) {
                 INSTANCE?.close()
                 INSTANCE = null
             }
+            _dbEpoch.value = _dbEpoch.value + 1
         }
 
         fun getInstance(context: Context): PhotoDatabase {

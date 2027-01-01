@@ -43,15 +43,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     private val faces = FaceIndex.get(app)
     val people: StateFlow<List<PersonSummary>> =
-        faces.observePeople().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        // v1.0.19: re-subscribe to the new DB instance after a restore.
+        com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { faces.observePeople() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun facesOf(personId: Long) = faces.observeFaces(personId)
+    fun facesOf(personId: Long) = com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { faces.observeFaces(personId) }
 
     fun rename(personId: Long, name: String, done: (Long) -> Unit = {}) = viewModelScope.launch {
         try { done(faces.rename(personId, name)) } catch (e: Exception) { AppLogger.e("People", "rename failed", e) }
@@ -108,7 +113,7 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         try { faces.applyRemove(plan, kept); withContext(Dispatchers.Main) { done() } } catch (e: Exception) { AppLogger.e("People", "remove failed", e) }
     }
 
-    fun learnedCount(personId: Long) = faces.observeRejectCount(personId)
+    fun learnedCount(personId: Long) = com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { faces.observeRejectCount(personId) }
 
     fun forgetLearned(personId: Long, done: (Int) -> Unit) = viewModelScope.launch {
         try { done(faces.forgetLearned(personId)) } catch (e: Exception) { AppLogger.e("People", "forget failed", e) }
@@ -131,6 +136,11 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     fun exportBackup(file: java.io.File, destUri: android.net.Uri, done: (Boolean) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
         val ok = com.photosearch.utils.DbBackup.exportBackupToUri(getApplication(), file, destUri)
         withContext(Dispatchers.Main) { done(ok) }
+    }
+
+    fun importBackup(uri: android.net.Uri, done: (java.io.File?) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        val f = com.photosearch.utils.DbBackup.importBackupFromUri(getApplication(), uri)
+        withContext(Dispatchers.Main) { done(f) }
     }
 
     fun restoreBackup(file: java.io.File, done: (Boolean) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
@@ -221,6 +231,18 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     var backupsRefreshKey by remember { mutableStateOf(0) }
     var confirmRestore by remember { mutableStateOf<java.io.File?>(null) }
     var pendingExportFile by remember { mutableStateOf<java.io.File?>(null) }
+    var warnExport by remember { mutableStateOf(false) }
+    var confirmImportRestore by remember { mutableStateOf<java.io.File?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { srcUri ->
+        if (srcUri != null) {
+            vm.importBackup(srcUri) { f ->
+                backupsRefreshKey++
+                if (f != null) confirmImportRestore = f else notify("가져온 파일이 백업 검사를 통과하지 못했어요. 로그를 확인해 주세요.")
+            }
+        }
+    }
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-sqlite3")
     ) { destUri ->
@@ -432,6 +454,8 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("앱 삭제 시 내부 백업도 지워집니다. 중요한 백업은 '내보내기'로 외부 폴더에 보관하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("내보낸 백업 파일은 암호화되지 않아요. 얼굴 정보와 사진 속 글자(OCR)가 그대로 들어 있으니 안전한 곳에만 보관하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("외부 백업 가져오기") }
                     if (backups.isEmpty()) {
                         Text("저장된 DB 백업이 없어요. 아래 '지금 백업'으로 만들거나 마이그레이션·재분류 시 자동 생성돼요.")
                     } else {
@@ -448,7 +472,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                                     }
                                     TextButton(onClick = {
                                         pendingExportFile = f
-                                        exportLauncher.launch(f.name)
+                                        warnExport = true
                                     }) { Text("내보내기") }
                                     TextButton(onClick = { showBackups = false; confirmRestore = f }) { Text("복원") }
                                 }
@@ -470,6 +494,40 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                 }) { Text("지금 백업") }
             },
             dismissButton = { TextButton(onClick = { showBackups = false }) { Text("닫기") } }
+        )
+    }
+
+    if (warnExport) {
+        AlertDialog(
+            onDismissRequest = { warnExport = false; pendingExportFile = null },
+            title = { Text("암호화되지 않은 백업") },
+            text = { Text("내보내는 백업은 암호화되지 않아요. 얼굴 데이터와 사진에서 읽은 글자가 그대로 들어 있어요. 계속할까요?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    warnExport = false
+                    val f = pendingExportFile
+                    com.photosearch.utils.AppLogger.i("People", "FACE_DB_BACKUP_EXPORT_UNENCRYPTED_WARNED: user confirmed export of ${f?.name}")
+                    if (f != null) exportLauncher.launch(f.name)
+                }) { Text("내보내기") }
+            },
+            dismissButton = { TextButton(onClick = { warnExport = false; pendingExportFile = null }) { Text("취소") } }
+        )
+    }
+
+    confirmImportRestore?.let { file ->
+        AlertDialog(
+            onDismissRequest = { confirmImportRestore = null },
+            title = { Text("가져온 백업으로 복원할까요?") },
+            text = { Text("'${file.name}' 검사를 통과했어요. 지금 복원하지 않으면 백업 목록에 남아 있어요.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmImportRestore = null
+                    vm.restoreBackup(file) { ok ->
+                        notify(if (ok) "가져온 백업으로 복원했어요" else "복원에 실패했어요. 로그를 확인해 주세요.")
+                    }
+                }) { Text("복원") }
+            },
+            dismissButton = { TextButton(onClick = { confirmImportRestore = null }) { Text("나중에") } }
         )
     }
 
@@ -758,14 +816,41 @@ fun PersonDetailScreen(
     }
 
     if (askForget) {
+        var rejects by remember(askForget, learned) { mutableStateOf<List<com.photosearch.data.FaceRejectEntity>?>(null) }
+        LaunchedEffect(askForget, learned) { rejects = vm.rejectsForPerson(person.id) }
         AlertDialog(
             onDismissRequest = { askForget = false },
             title = { Text("'아님' 기억 점검 (${learned}개)") },
             text = {
-                Text("이 사람에 대해 기억 중인 '아님' 얼굴이 ${learned}개 있어요. 이전 버전(v1.0.15 이하)에서 따라 이동으로 잘못 기억된 항목이 섞여 있으면 본인 얼굴을 밀어낼 수 있어요. 모두 비우면 현재 얼굴은 그대로 두고 '아님' 기억만 초기화합니다.")
+                Column {
+                    Text("이 사람에 대해 기억 중인 '아님' 얼굴이에요. 이전 버전에서 잘못 기억된 항목은 얼굴을 보고 하나씩 지울 수 있어요. 모두 비우면 현재 얼굴은 그대로 두고 '아님' 기억만 초기화합니다.")
+                    Spacer(Modifier.height(8.dp))
+                    val list = rejects
+                    if (list == null) {
+                        Text("불러오는 중…", style = MaterialTheme.typography.bodySmall)
+                    } else if (list.isEmpty()) {
+                        Text("기억 중인 '아님' 얼굴이 없어요.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(64.dp), modifier = Modifier.heightIn(max = 320.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(list, key = { it.id }) { r ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    FaceThumb(r.faceId, vm, 56.dp)
+                                    TextButton(onClick = {
+                                        vm.deleteReject(person.id, r.id) { ok ->
+                                            notify(if (ok) "'아님' 기억 1개를 지웠어요" else "지우지 못했어요")
+                                        }
+                                    }) { Text("지우기", style = MaterialTheme.typography.labelSmall) }
+                                }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = { TextButton(onClick = { askForget = false; vm.forgetLearned(person.id) { notify("${it}개 '아님' 기억을 비웠어요") } }) { Text("모두 비우기") } },
-            dismissButton = { TextButton(onClick = { askForget = false }) { Text("취소") } }
+            dismissButton = { TextButton(onClick = { askForget = false }) { Text("닫기") } }
         )
     }
 

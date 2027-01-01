@@ -222,6 +222,99 @@ object DbBackup {
             ?: emptyList()
     }
 
+    /** Current DB schema version (Room). Backups with a higher user_version cannot be opened by this app. */
+    const val CURRENT_DB_VERSION = 9
+
+    /**
+     * v1.0.19: cancels the unique indexing work and blocks until no work with that name is RUNNING/ENQUEUED/BLOCKED.
+     * Returns false if it is still active after the wait (caller must not swap the DB then).
+     */
+    fun cancelIndexingAndWait(context: Context): Boolean {
+        val wm = try {
+            WorkManager.getInstance(context)
+        } catch (_: Throwable) {
+            return true // WorkManager not initialised (unit tests): nothing can be running
+        }
+        return try {
+            wm.cancelUniqueWork(IndexingWorker.WORK_NAME).result.get()
+            while (true) {
+                val infos = wm.getWorkInfosForUniqueWork(IndexingWorker.WORK_NAME).get()
+                val active = infos.filter {
+                    it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED
+                }
+                if (active.isEmpty()) {
+                    AppLogger.i("DbBackup", "FACE_DB_RESTORE_WORKERS_STOPPED: indexing work stopped after cancel (${infos.joinToString { it.state.name }})")
+                    return true
+                }
+                // Still finishing its current photo: keep waiting (no time limit added).
+                Thread.sleep(200)
+            }
+            @Suppress("UNREACHABLE_CODE") true
+        } catch (e: Exception) {
+            AppLogger.e("DbBackup", "FACE_DB_RESTORE_WORKERS_STOPPED: wait failed: ${e.javaClass.simpleName}: ${e.message}", e)
+            false
+        }
+    }
+
+    /**
+     * v1.0.19: copies a user-chosen external backup (SAF) into the app backup folder after an integrity check
+     * (SQLite header, quick_check, required tables, user_version <= CURRENT_DB_VERSION). Returns the stored file or null.
+     */
+    fun importBackupFromUri(context: Context, srcUri: Uri): File? {
+        val dir = File(context.filesDir, BACKUP_DIR).apply { mkdirs() }
+        val tmp = File(dir, "import_tmp_${timestamp()}.db")
+        return try {
+            val ins = context.contentResolver.openInputStream(srcUri)
+                ?: throw IllegalStateException("openInputStream returned null for $srcUri")
+            ins.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+            val err = checkImportable(tmp)
+            if (err != null) {
+                tmp.delete()
+                AppLogger.e("DbBackup", "FACE_DB_BACKUP_IMPORT_REJECTED: $srcUri failed integrity check: $err")
+                return null
+            }
+            val dest = File(dir, "imported_${timestamp()}.db")
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            val v = readDbMetadata(dest).userVersion
+            AppLogger.i("DbBackup", "FACE_DB_BACKUP_IMPORT: imported $srcUri as ${dest.name} (${dest.length()} bytes, user_version=$v, quick_check=ok)")
+            dest
+        } catch (e: Exception) {
+            tmp.delete()
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_IMPORT_REJECTED: ${e.javaClass.simpleName}: ${e.message}", e)
+            null
+        }
+    }
+
+    /** Null if [file] is a usable backup for this app version, otherwise the reason. */
+    fun checkImportable(file: File, requirePhotosTable: Boolean = true): String? {
+        if (!file.exists() || file.length() < 100L) return "file missing or too small"
+        val header = ByteArray(16)
+        file.inputStream().use { it.read(header) }
+        if (String(header, Charsets.US_ASCII) != "SQLite format 3\u0000") return "not a SQLite database"
+        val base = verifyBackupFile(file, expectedVersion = null, expectedFaceCount = null)
+        if (base != null) return base
+        return try {
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY, NON_DELETING_ERROR_HANDLER).use { sdb ->
+                val v = sdb.rawQuery("PRAGMA user_version", null).use { c -> if (c.moveToFirst()) c.getInt(0) else -1 }
+                if (v > CURRENT_DB_VERSION) {
+                    AppLogger.w("DbBackup", "FACE_DB_BACKUP_IMPORT_REJECTED: backup user_version=$v is newer than app DB version $CURRENT_DB_VERSION")
+                    return "backup version $v is newer than this app supports ($CURRENT_DB_VERSION)"
+                }
+                if (v < 1) return "backup has no schema version"
+                val tables = sdb.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                    val t = HashSet<String>(); while (c.moveToNext()) t.add(c.getString(0)); t
+                }
+                if (requirePhotosTable && "photos" !in tables) return "not a photo-search backup (no photos table)"
+                null
+            }
+        } catch (e: Exception) {
+            "open/check error: ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
     /**
      * Restores a verified backup file over the live database.
      * Validates quick_check on [backupFile] before touching the live DB, closes Room,
@@ -232,17 +325,18 @@ object DbBackup {
             AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: backup file missing or empty: ${backupFile.absolutePath}")
             return false
         }
-        val check = verifyBackupFile(backupFile, expectedVersion = null, expectedFaceCount = null)
+        // v1.0.19: same integrity rules as import (header, quick_check, photos table, user_version <= CURRENT_DB_VERSION).
+        val check = checkImportable(backupFile, requirePhotosTable = false)
         if (check != null) {
             AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: backup failed integrity check: $check")
             return false
         }
         return try {
-            // v1.0.18: Cancel any running indexing worker before closing and swapping the live DB.
-            try {
-                WorkManager.getInstance(context.applicationContext).cancelUniqueWork(IndexingWorker.WORK_NAME)
-            } catch (_: Throwable) {
-                // WorkManager may not be initialized in unit tests.
+            // v1.0.19: cancel the indexing worker and WAIT until it has really stopped before closing/swapping the DB
+            // (cancelUniqueWork only requests cancellation). If it does not stop, the restore is refused.
+            if (!cancelIndexingAndWait(context.applicationContext)) {
+                AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: indexing worker did not stop after cancel; restore refused to avoid writing into a swapped DB")
+                return false
             }
             PhotoDatabase.closeInstance()
             val liveFile = context.getDatabasePath(dbName)

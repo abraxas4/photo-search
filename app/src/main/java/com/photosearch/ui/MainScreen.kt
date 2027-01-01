@@ -106,6 +106,30 @@ fun MainScreen(viewModel: MainViewModel) {
         PeopleScreen(onBackClick = { showPeople = false })
         return
     }
+
+    // v1.0.19: notice before an unfinished full re-index resumes after an app update.
+    var fullReindexHeld by remember { mutableStateOf(com.photosearch.utils.UpdateGuard.isFullReindexHeld(context.applicationContext)) }
+    if (fullReindexHeld) {
+        val remaining = com.photosearch.utils.UpdateGuard.heldRemaining(context.applicationContext)
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("업데이트 후 전체 재색인 안내") },
+            text = { Text("끝나지 않은 전체 재색인이 ${remaining}장 남아 있어요. 업데이트 직후에는 자동으로 이어서 하지 않아요. 먼저 새로 찍은 세로 사진의 방향을 확인한 뒤 계속할지 정해 주세요.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    com.photosearch.utils.UpdateGuard.decide(context.applicationContext, true)
+                    fullReindexHeld = false
+                    viewModel.startIndexing()
+                }) { Text("계속하기") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    com.photosearch.utils.UpdateGuard.decide(context.applicationContext, false)
+                    fullReindexHeld = false
+                }) { Text("나중에") }
+            }
+        )
+    }
     
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()

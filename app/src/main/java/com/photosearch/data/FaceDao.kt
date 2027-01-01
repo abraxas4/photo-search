@@ -28,7 +28,7 @@ interface FaceDao {
     @Query("SELECT * FROM faces")
     suspend fun getAllFaces(): List<FaceEntity>
 
-    @Query("SELECT f.id AS id, f.personId AS personId, f.embedding AS embedding, f.confirmed AS confirmed, f.aligned AS aligned, COALESCE(p.indexGen, 0) AS photoGen FROM faces f LEFT JOIN photos p ON p.contentUri = f.photoUri")
+    @Query("SELECT f.id AS id, f.personId AS personId, f.embedding AS embedding, f.confirmed AS confirmed, f.aligned AS aligned, f.orphaned AS orphaned, COALESCE(p.indexGen, 0) AS photoGen FROM faces f LEFT JOIN photos p ON p.contentUri = f.photoUri")
     suspend fun getAllFaceEmbeddings(): List<FaceEmbeddingRow>
 
     @Query("UPDATE faces SET confirmed = 1 WHERE id = :faceId")
@@ -36,6 +36,23 @@ interface FaceDao {
 
     @Query("UPDATE faces SET boxLeft = :left, boxTop = :top, boxRight = :right, boxBottom = :bottom, embedding = :embedding, aligned = :aligned, orphaned = 0 WHERE id = :faceId")
     suspend fun updateFaceGeometry(faceId: Long, left: Float, top: Float, right: Float, bottom: Float, embedding: ByteArray, aligned: Int)
+
+    @Query("UPDATE faces SET orphaned = 0 WHERE id = :faceId")
+    suspend fun clearFaceOrphaned(faceId: Long)
+
+    /** v1.0.19: confirmed faces that were excluded from a move in v1.0.16/v1.0.17 (MOVE_EXCLUDED_CONFIRMED) and were
+     *  never explicitly confirmed by the user afterwards (MANUAL_CONFIRM / MOVE_PICKED / REMOVE_KEPT_CONFIRMED). */
+    @Query("""
+        SELECT DISTINCT e.faceId FROM face_assignments e
+        INNER JOIN faces f ON f.id = e.faceId
+        WHERE e.path = 'MOVE_EXCLUDED_CONFIRMED'
+          AND NOT EXISTS (
+            SELECT 1 FROM face_assignments l
+            WHERE l.faceId = e.faceId AND l.id > e.id
+              AND l.path IN ('MANUAL_CONFIRM', 'MOVE_PICKED', 'REMOVE_KEPT_CONFIRMED')
+          )
+    """)
+    suspend fun getMoveExcludedConfirmedFaceIds(): List<Long>
 
     @Query("UPDATE faces SET orphaned = 1 WHERE id = :faceId")
     suspend fun markFaceOrphaned(faceId: Long)
@@ -197,5 +214,6 @@ data class FaceEmbeddingRow(
     val embedding: ByteArray,
     val confirmed: Int,
     val aligned: Int,
+    val orphaned: Int = 0,
     val photoGen: Int
 )

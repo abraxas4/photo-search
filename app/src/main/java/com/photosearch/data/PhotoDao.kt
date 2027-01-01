@@ -106,13 +106,13 @@ interface PhotoDao {
     suspend fun updateLocationTags(uri: String, tags: String)
 
     /** v1.0.17: one-time NFC + punctuation normalization backfill for existing rows (Room FTS triggers update photos_fts). */
-    @Query("SELECT contentUri, ocrText, locationTags, landmarkTags FROM photos")
+    @Query("SELECT contentUri, ocrText, locationTags, landmarkTags, personNames, dateTags FROM photos")
     suspend fun getTextNormRows(): List<TextNormRow>
 
-    @Query("UPDATE photos SET ocrText = :ocrText, locationTags = :locationTags, landmarkTags = :landmarkTags WHERE contentUri = :uri")
-    suspend fun updateNormalizedText(uri: String, ocrText: String, locationTags: String, landmarkTags: String)
+    @Query("UPDATE photos SET ocrText = :ocrText, locationTags = :locationTags, landmarkTags = :landmarkTags, personNames = :personNames, dateTags = :dateTags WHERE contentUri = :uri")
+    suspend fun updateNormalizedText(uri: String, ocrText: String, locationTags: String, landmarkTags: String, personNames: String, dateTags: String)
 }
 
 data class LocationRow(val contentUri: String, val locationTags: String, val latitude: Double?, val longitude: Double?)
 
-data class TextNormRow(val contentUri: String, val ocrText: String, val locationTags: String, val landmarkTags: String)
+data class TextNormRow(val contentUri: String, val ocrText: String, val locationTags: String, val landmarkTags: String, val personNames: String = "", val dateTags: String = "")

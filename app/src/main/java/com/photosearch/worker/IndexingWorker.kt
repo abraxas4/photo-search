@@ -258,8 +258,13 @@ class IndexingWorker(
                 }
             }
             
+            // v1.0.19: after an app update an unfinished full re-index waits for the user's decision (notice).
+            val fullHeld = needsFull.isNotEmpty() && com.photosearch.utils.UpdateGuard.isFullReindexHeld(applicationContext)
+            if (fullHeld) {
+                com.photosearch.utils.AppLogger.w("IndexingWorker", "FULL_REINDEX_HELD_AFTER_UPDATE: ${needsFull.size} photos of gen $targetGen not resumed; waiting for the user's decision in the update notice")
+            }
             // Full re-index pass (Index Now): OCR, YOLO, EXIF place/date, GPS + vision landmarks, faces.
-            if (needsFull.isNotEmpty()) {
+            if (needsFull.isNotEmpty() && !fullHeld) {
                 val total = needsFull.size
                 com.photosearch.utils.AppLogger.i("IndexingWorker", "===== FULL RE-INDEX PASS STARTED (gen $targetGen, $total photos, ${com.photosearch.utils.MemStats.describe()}) =====")
                 var processed = 0

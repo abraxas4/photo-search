@@ -87,11 +87,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 catch (e: Exception) { com.photosearch.utils.AppLogger.e("MainViewModel", "COUNTRY_ALIAS_ERROR: ${e.javaClass.simpleName}: ${e.message}", e) }
             }
             
-            // Observe indexed count
+            // Observe indexed count (v1.0.19: re-subscribed after a DB restore via dbEpoch)
             viewModelScope.launch {
                 try {
+                    PhotoDatabase.dbEpoch.collectLatest { epoch ->
+                    if (epoch > 0) com.photosearch.utils.AppLogger.i("MainViewModel", "DB_REOPENED_AFTER_RESTORE: main screen re-subscribes indexed count (epoch=$epoch)")
                     repo.getIndexedCount().collectLatest { count ->
                         _uiState.value = _uiState.value.copy(indexedCount = count)
+                    }
                     }
                 } catch (e: Exception) {
                     com.photosearch.utils.AppLogger.e("MainViewModel", "DB_ERROR: observing indexed count failed: ${e.javaClass.simpleName}: ${e.message}", e)
@@ -101,8 +104,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Observe location/landmark re-scan progress (photos with rescanned = 1)
             viewModelScope.launch {
                 try {
+                    PhotoDatabase.dbEpoch.collectLatest { _ ->
                     repo.getRescannedCount().collectLatest { count ->
                         _uiState.value = _uiState.value.copy(rescannedCount = count)
+                    }
                     }
                 } catch (e: Exception) {
                     com.photosearch.utils.AppLogger.e("MainViewModel", "DB_ERROR: observing re-scan count failed: ${e.javaClass.simpleName}: ${e.message}", e)
@@ -114,8 +119,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     com.photosearch.utils.IndexPrefs.targetFlow(application).collectLatest { gen ->
                         _uiState.value = _uiState.value.copy(fullTargetGen = gen)
-                        if (gen > 0) repo.observeCountAtGen(gen).collectLatest { done ->
-                            _uiState.value = _uiState.value.copy(fullDoneCount = done)
+                        if (gen > 0) PhotoDatabase.dbEpoch.collectLatest { _ ->
+                            repo.observeCountAtGen(gen).collectLatest { done ->
+                                _uiState.value = _uiState.value.copy(fullDoneCount = done)
+                            }
                         }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -130,6 +137,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             
             // Initial load
             loadPhotos()
+            // v1.0.19: after a restore, reload the result list from the new DB instance.
+            viewModelScope.launch {
+                PhotoDatabase.dbEpoch.collect { epoch ->
+                    if (epoch > 0) {
+                        com.photosearch.utils.AppLogger.i("MainViewModel", "DB_REOPENED_AFTER_RESTORE: main screen reloads photos from the new DB (epoch=$epoch)")
+                        loadPhotos()
+                    }
+                }
+            }
             
             repo
         } catch (e: Exception) {
