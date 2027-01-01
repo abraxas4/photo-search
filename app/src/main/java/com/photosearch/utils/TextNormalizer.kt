@@ -203,6 +203,11 @@ object TextNormalizer {
         var batchNo = 0
         while (true) {
             val batch = ArrayList<Pair<Long, TextNormRow>>()
+            batchNo++
+            var batchChanged = 0
+            // v1.0.23: read and write each batch in one transaction, so indexing cannot change rows between read and write.
+            sdb.beginTransaction()
+            try {
             sdb.query(
                 "SELECT rowid, contentUri, ocrText, locationTags, landmarkTags, personNames, dateTags, searchText FROM photos WHERE rowid > ? ORDER BY rowid LIMIT ?",
                 arrayOf<Any>(lastRowId, batchSize)
@@ -211,11 +216,6 @@ object TextNormalizer {
                     batch.add(c.getLong(0) to TextNormRow(c.getString(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "", c.getString(6) ?: "", c.getString(7) ?: ""))
                 }
             }
-            if (batch.isEmpty()) break
-            batchNo++
-            var batchChanged = 0
-            sdb.beginTransaction()
-            try {
                 for ((rowId, r) in batch) {
                     rows++
                     lastRowId = rowId
@@ -239,6 +239,7 @@ object TextNormalizer {
             } finally {
                 sdb.endTransaction()
             }
+            if (batch.isEmpty()) { batchNo--; break }
             AppLogger.i("TextNormalizer", "SEARCH_TEXT_REBUILD_BATCH: backfill v$BACKFILL_VERSION batch $batchNo: ${batch.size} rows (rowid<=$lastRowId), $batchChanged updated (batch size $batchSize, NEEDS APPROVAL)")
             if (batch.size < batchSize) break
         }
@@ -261,6 +262,11 @@ object TextNormalizer {
         while (true) {
             val batch = ArrayList<Triple<Long, String, String>>() // rowid, contentUri, current searchText
             val built = HashMap<Long, String>()
+            batchNo++
+            var batchChanged = 0
+            // v1.0.23: read and write each batch in one transaction.
+            sdb.beginTransaction()
+            try {
             sdb.query(
                 "SELECT rowid, contentUri, ocrText, locationTags, landmarkTags, personNames, dateTags, searchText FROM photos WHERE rowid > ? ORDER BY rowid LIMIT ?",
                 arrayOf<Any>(lastRowId, batchSize)
@@ -271,11 +277,6 @@ object TextNormalizer {
                     built[id] = buildSearchText(c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "", c.getString(6) ?: "")
                 }
             }
-            if (batch.isEmpty()) break
-            batchNo++
-            var batchChanged = 0
-            sdb.beginTransaction()
-            try {
                 for ((id, uri, old) in batch) {
                     lastRowId = id
                     val st = built[id] ?: continue
@@ -285,6 +286,7 @@ object TextNormalizer {
             } finally {
                 sdb.endTransaction()
             }
+            if (batch.isEmpty()) { batchNo--; break }
             if (batchChanged > 0) AppLogger.i("TextNormalizer", "SEARCH_TEXT_REBUILD_BATCH: refresh ($reason) batch $batchNo: ${batch.size} rows, $batchChanged updated (batch size $batchSize, NEEDS APPROVAL)")
             if (batch.size < batchSize) break
         }

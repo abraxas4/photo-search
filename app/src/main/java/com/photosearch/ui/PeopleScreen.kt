@@ -60,20 +60,20 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun facesOf(personId: Long) = com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { ioDb { faces.observeFaces(personId) }.safeDb("faces of person $personId") }
 
-    fun rename(personId: Long, name: String, done: (Long) -> Unit = {}) = viewModelScope.launch {
-        try { done(faces.rename(personId, name)) } catch (e: Exception) { AppLogger.e("People", "rename failed", e) }
+    fun rename(personId: Long, name: String, done: (Long) -> Unit = {}) = viewModelScope.launch(Dispatchers.IO) {
+        try { val r = faces.rename(personId, name); withContext(Dispatchers.Main) { done(r) } } catch (e: Exception) { AppLogger.e("People", "rename failed", e) }
     }
 
     /** Unnamed cluster -> an existing person picked from the list (same result as typing that name). */
-    fun assignTo(from: Long, into: PersonSummary, done: (Long) -> Unit = {}) = viewModelScope.launch {
+    fun assignTo(from: Long, into: PersonSummary, done: (Long) -> Unit = {}) = viewModelScope.launch(Dispatchers.IO) {
         try {
             AppLogger.i("People", "PERSON_ASSIGN_PICK: cluster $from assigned to existing person ${into.id} '${into.name}' from the name list")
             faces.merge(from, into.id)
-            done(into.id)
+            withContext(Dispatchers.Main) { done(into.id) }
         } catch (e: Exception) { AppLogger.e("People", "assign failed", e) }
     }
 
-    fun merge(from: Long, into: Long) = viewModelScope.launch {
+    fun merge(from: Long, into: Long) = viewModelScope.launch(Dispatchers.IO) {
         try { faces.merge(from, into) } catch (e: Exception) { AppLogger.e("People", "merge failed", e) }
     }
 
@@ -83,8 +83,8 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     /** v1.0.20: legacy confirmed faces for the re-check dialog. */
     suspend fun legacyFaces(): List<FaceIndex.LegacyConfirmedFace> = withContext(Dispatchers.IO) { try { faces.legacyConfirmedFaces() } catch (e: Exception) { AppLogger.e("People", "legacy list failed", e); emptyList() } }
 
-    fun confirmFace(faceId: Long, done: () -> Unit = {}) = viewModelScope.launch {
-        try { faces.confirmFace(faceId); done() } catch (e: Exception) { AppLogger.e("People", "confirm failed", e) }
+    fun confirmFace(faceId: Long, done: () -> Unit = {}) = viewModelScope.launch(Dispatchers.IO) {
+        try { faces.confirmFace(faceId); withContext(Dispatchers.Main) { done() } } catch (e: Exception) { AppLogger.e("People", "confirm failed", e) }
     }
 
     /** v1.0.16: merge preview after naming (replaces silent background auto-merge). */
@@ -107,7 +107,7 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) { AppLogger.e("People", "reclassify apply failed", e) }
     }
 
-    fun removeFace(faceId: Long) = viewModelScope.launch {
+    fun removeFace(faceId: Long) = viewModelScope.launch(Dispatchers.IO) {
         try { faces.removeFace(faceId) } catch (e: Exception) { AppLogger.e("People", "remove face failed", e) }
     }
 
@@ -138,8 +138,8 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     private fun <T> kotlinx.coroutines.flow.Flow<T>.safeDb(what: String): kotlinx.coroutines.flow.Flow<T> =
         this.catch { e -> AppLogger.w("People", "PEOPLE_DB_READ_FAILED: $what: ${e.javaClass.simpleName}: ${e.message}; waiting for the next DB epoch") }
 
-    fun forgetLearned(personId: Long, done: (Int) -> Unit) = viewModelScope.launch {
-        try { done(faces.forgetLearned(personId)) } catch (e: Exception) { AppLogger.e("People", "forget failed", e) }
+    fun forgetLearned(personId: Long, done: (Int) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        try { val n = faces.forgetLearned(personId); withContext(Dispatchers.Main) { done(n) } } catch (e: Exception) { AppLogger.e("People", "forget failed", e) }
     }
 
     suspend fun rejectsForPerson(personId: Long) = withContext(Dispatchers.IO) { faces.rejectsForPerson(personId) }
@@ -171,12 +171,17 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.Main) { done(ok) }
     }
 
-    suspend fun face(id: Long) = withContext(Dispatchers.IO) { try { faces.face(id) } catch (e: Exception) { AppLogger.w("People", "PEOPLE_DB_READ_FAILED: face $id thumbnail: ${e.javaClass.simpleName}: ${e.message}"); null } }
+    suspend fun face(id: Long) = withContext(Dispatchers.IO) { try { faces.face(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.w("People", "PEOPLE_DB_READ_FAILED: face $id thumbnail: ${e.javaClass.simpleName}: ${e.message}"); null } }
 
-    suspend fun planMove(faceId: Long, targetId: Long) = faces.planMove(faceId, targetId)
+    /** v1.0.23: off the main thread; on failure logs and returns null (no move dialog). */
+    suspend fun planMove(faceId: Long, targetId: Long): FaceIndex.MovePlan? = withContext(Dispatchers.Default) {
+        try { faces.planMove(faceId, targetId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            AppLogger.e("People", "PEOPLE_PLAN_MOVE_FAILED: face $faceId -> person $targetId: ${e.javaClass.simpleName}: ${e.message}", e); null
+        }
+    }
 
-    fun applyMove(plan: FaceIndex.MovePlan, excluded: Set<Long>, done: () -> Unit) = viewModelScope.launch {
-        try { faces.applyMove(plan, excluded); done() } catch (e: Exception) { AppLogger.e("People", "move failed", e) }
+    fun applyMove(plan: FaceIndex.MovePlan, excluded: Set<Long>, done: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        try { faces.applyMove(plan, excluded); withContext(Dispatchers.Main) { done() } } catch (e: Exception) { AppLogger.e("People", "move failed", e) }
     }
 }
 

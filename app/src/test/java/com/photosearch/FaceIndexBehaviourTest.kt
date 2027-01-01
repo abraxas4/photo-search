@@ -178,9 +178,10 @@ class FaceIndexBehaviourTest {
         assertEquals(tgt, faces.getFace(good[0])!!.personId)
         assertEquals(src, faces.getFace(good[1])!!.personId)                   // excluded: stays
         assertEquals(0, faces.getFace(good[1])!!.confirmed)                    // v1.0.18: excluded from target, NOT confirmed as source anchor
-        // a later move from the same person never takes the excluded face
+        // v1.0.23: the excluded face is not learned as '아님' for the target, so a later move may propose it again
+        assertTrue(faces.getRejectsForPerson(tgt).none { it.faceId == good[1] })
         val again = fi.planMove(faces.getFacesForPerson(src).first { it.photoUri.startsWith("m") }.id, tgt)!!
-        assertTrue(good[1] !in again.moves.map { it.faceId })
+        assertTrue(good[1] in again.moves.map { it.faceId })
     }
 
     @Test

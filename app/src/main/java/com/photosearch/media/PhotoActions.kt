@@ -94,7 +94,7 @@ object PhotoActions {
      * After the user confirmed the system dialog: removes the photos from the app's index (photos row, its FTS
      * entry via the FTS sync trigger, faces + clustering cache). Returns how many photo rows were removed.
      */
-    suspend fun removeFromIndex(context: Context, uriStrings: List<String>): Int {
+    suspend fun removeFromIndex(context: Context, uriStrings: List<String>): Int = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val db = PhotoDatabase.getInstance(context)
         FaceIndex.get(context).forgetPhotos(uriStrings)
         var n = 0
@@ -103,6 +103,6 @@ object PhotoActions {
             db.photoDao().deletePhoto(u)
         }
         AppLogger.i("PhotoActions", "PHOTO_DELETE_DONE: $n of ${uriStrings.size} photos removed from the index (photos, FTS, faces) (ids ${ids(uriStrings)})")
-        return n
+        n
     }
 }

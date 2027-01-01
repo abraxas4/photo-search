@@ -353,7 +353,11 @@ object DbBackup {
             if (PhotoDatabase.isRestoreInProgress) {
                 // v1.0.21: open the restored DB (migration + pre-migration backup) here on the restore thread,
                 // before unlocking and notifying screens, so the main thread never opens/migrates it.
-                if (restoreClosed) PhotoDatabase.openAfterRestore(context)
+                // v1.0.23: if the restored DB cannot be opened, the restore is reported as failed.
+                if (restoreClosed && !PhotoDatabase.openAfterRestore(context)) {
+                    AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: restored DB could not be opened/migrated after the swap; reporting restore as failed")
+                    result = false
+                }
                 PhotoDatabase.endRestore(notifyScreens = restoreClosed)
             }
             restoreMutex.unlock()

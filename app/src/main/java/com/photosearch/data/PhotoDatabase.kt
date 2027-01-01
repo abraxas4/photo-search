@@ -336,6 +336,10 @@ abstract class PhotoDatabase : RoomDatabase() {
                     com.photosearch.utils.AppLogger.i("PhotoDatabase", "SEARCH_TEXT_REBUILD_BATCH: migration 10->11 batch $batchNo: ${ids.size} rows (rowid<=$lastRowId), $batchUpdated updated (batch size $batchSize, NEEDS APPROVAL)")
                     if (ids.size < batchSize) break
                 }
+                // v1.0.23: Room drops the FTS sync triggers before migrations, so the FTS index must be rebuilt after
+                // changing searchText (v1.0.20 -> v11 upgrades and restores of v10 backups).
+                database.execSQL("INSERT INTO photos_fts(photos_fts) VALUES('rebuild')")
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "MIGRATION_10_11_FTS_REBUILT: photos_fts rebuilt after searchText rebuild")
                 com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 10->11 COMPLETED: searchText rebuilt for $updated of $rows rows from stored columns (stored text unchanged); $digitHangul rows have spaced digit-Hangul (joined form added to searchText only); $batchNo batches =====")
             }
         }
@@ -460,7 +464,8 @@ abstract class PhotoDatabase : RoomDatabase() {
          * restored DB here, so its migration and pre-migration backup run on this background thread, not on the
          * main thread when screens re-subscribe.
          */
-        fun openAfterRestore(context: Context) {
+        /** @return true if the restored DB was opened (and migrated if needed). */
+        fun openAfterRestore(context: Context): Boolean {
             try {
                 val inst = synchronized(this) {
                     INSTANCE ?: buildInstance(context).also { INSTANCE = it }
@@ -468,8 +473,10 @@ abstract class PhotoDatabase : RoomDatabase() {
                 // v1.0.22: Room opens lazily; touch the DB so migration + schema check really run here on the restore thread.
                 val v = inst.openHelper.writableDatabase.version
                 com.photosearch.utils.AppLogger.i("PhotoDatabase", "FACE_DB_RESTORE_OPENED_IN_BACKGROUND: restored DB opened and migrated if needed on the restore thread before unlocking (version=$v)")
+                return true
             } catch (e: Exception) {
                 com.photosearch.utils.AppLogger.e("PhotoDatabase", "FACE_DB_RESTORE_OPEN_FAILED: ${e.javaClass.simpleName}: ${e.message}", e)
+                return false
             }
         }
 

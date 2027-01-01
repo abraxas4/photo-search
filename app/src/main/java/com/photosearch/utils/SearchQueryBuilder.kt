@@ -273,11 +273,18 @@ object SearchQueryBuilder {
     }
 
     /** Month term at the start: "3월", "03월", "3월15일", "1월에" (particle). Group 1 = month number, group 2 = day. */
-    private val MONTH_TERM = Regex("""^(\d{1,2})월(?:(\d{1,2})일)?""")
+    private val MONTH_TERM = Regex("""^(\d{1,2})월(?:\s*(\d{1,2})일)?""")
 
     /** Regex for a month term: not preceded by a digit, optional leading zero, same month (and day if given). Null if not a month term. */
     fun monthPatternFor(term: String): Regex? {
         val m = MONTH_TERM.find(term) ?: return null
+        // v1.0.23: only when the whole token is a month (optionally + day). "3월초", "3월호", "3월말", "1월드타워" are not month terms.
+        // Particles ("3월에") are handled by the particle stripper: the stripped stem "3월" is checked separately.
+        if (m.range.first != 0 || m.range.last != term.lastIndex) {
+            AppLogger.d("SearchQueryBuilder", "SEARCH_MONTH_EXPANSION_SKIPPED: '$term' starts like a month but has extra characters; searched as typed only")
+            return null
+        }
+        AppLogger.d("SearchQueryBuilder", "SEARCH_MONTH_EXPANSION: '$term' treated as a month term")
         val month = m.groupValues[1].trimStart('0').ifEmpty { "0" }
         val day = m.groupValues[2]
         val dayPart = if (day.isNotEmpty()) "\\s*0?${day.trimStart('0').ifEmpty { "0" }}일" else ""
@@ -287,7 +294,7 @@ object SearchQueryBuilder {
     /** v1.0.22: LIKE spellings for a month term: leading zero on month/day toggled, optional space before the day. */
     fun monthLikeVariants(term: String): List<String> {
         val m = MONTH_TERM.find(term) ?: return emptyList()
-        if (m.range.first != 0) return emptyList()
+        if (m.range.first != 0 || m.range.last != term.lastIndex) return emptyList()
         val monthRaw = m.groupValues[1]
         val dayRaw = m.groupValues[2]
         val months = LinkedHashSet<String>().apply { add(monthRaw); add(monthRaw.trimStart('0').ifEmpty { "0" }); if (monthRaw.length == 1 || monthRaw.startsWith("0")) add(monthRaw.trimStart('0').padStart(2, '0')) }

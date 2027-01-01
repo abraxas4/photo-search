@@ -278,8 +278,8 @@ class V1018FixesTest {
         val excludedAfter = dao.getFace(excludedId)!!
         assertEquals(pSrc, excludedAfter.personId)
         assertEquals("excluded face must NOT be confirmed as anchor", 0, excludedAfter.confirmed)
-        // Still learned as NOT target
-        assertTrue(dao.getRejectsForPerson(pTgt).any { it.faceId == excludedId })
+        // v1.0.23: an unchecked move-along face is NOT learned as '아님' for the target (only the picked face is learned)
+        assertTrue(dao.getRejectsForPerson(pTgt).none { it.faceId == excludedId })
     }
 
     // ---- MEDIUM 5: Deferred moves for persons without anchors still show in reclassify preview ----

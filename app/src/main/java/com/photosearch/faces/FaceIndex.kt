@@ -825,7 +825,8 @@ class FaceIndex private constructor(private val context: Context) {
             val f = dao.getFace(m.faceId) ?: continue
             if (f.personId != plan.sourceId) continue
             // v1.0.18: Do NOT call dao.setConfirmed(f.id)! Excluding from target only means "not target", NOT "confirmed as source".
-            if (learnReject(c, plan.targetId, f, now)) learned++
+            // v1.0.23: an unchecked move-along face is NOT learned as '아님' for the target (agreed design: only the
+            // explicitly picked face is learned). It just stays on the source person.
             recordAssignmentForFace(f, plan.sourceId, source = "manual", path = "MOVE_EXCLUDED_KEPT", bestSim = m.simSource, secondBestSim = m.simTarget, secondBestPersonId = plan.targetId, now = now)
             excludedKept++
         }
@@ -867,12 +868,15 @@ class FaceIndex private constructor(private val context: Context) {
             )
         }
         AppLogger.i("FaceIndex", "FACE_REASSIGN_SUMMARY: ${moving.size} faces in ${moving.map { it.photoUri }.distinct().size} photos (${plan.moves.size - moving.size} excluded) moved ${plan.sourceId} -> ${plan.targetId}")
-        if (learned > 0 || forgotten > 0) AppLogger.i("FaceIndex", "FACE_REJECT_LEARNED: +$learned, -$forgotten; ${learnedNote(c, plan.sourceId)}; ${learnedNote(c, plan.targetId)}")
+        if (excludedKept > 0) {
+            AppLogger.i("FaceIndex", "FACE_MOVE_UNCHECKED_NOT_LEARNED: $excludedKept unchecked move-along faces stayed on person $plan.sourceId and were NOT learned as '아님' for person $plan.targetId")
+        }
+        AppLogger.i("FaceIndex", "FACE_MOVE_LEARNED_SUMMARY: learned '아님' +$learned (only the explicitly picked face, on source $plan.sourceId if it is not the unsorted bucket), forgot -$forgotten on target $plan.targetId; ${learnedNote(c, plan.sourceId)}; ${learnedNote(c, plan.targetId)}")
         deleteIfEmptyUnnamed(plan.sourceId)
         refreshPhotos(moving.map { it.photoUri })
         }
         if (excludedKept > 0) {
-            AppLogger.i("FaceIndex", "FACE_MOVE_EXCLUDED_NOT_CONFIRMED: $excludedKept excluded faces kept on person ${plan.sourceId} without confirming (learned as not person ${plan.targetId})")
+            AppLogger.i("FaceIndex", "FACE_MOVE_EXCLUDED_NOT_CONFIRMED: $excludedKept excluded faces kept on person ${plan.sourceId} without confirming (not learned as '아님' for person ${plan.targetId}, v1.0.23)")
         }
     }
 
