@@ -17,7 +17,16 @@ import com.photosearch.ml.TextRecognizer
 import com.photosearch.ml.VisionLandmarkClassifier
 import com.photosearch.utils.PhoneNumberExtractor
 import kotlinx.coroutines.Dispatchers
+import androidx.sqlite.db.SimpleSQLiteQuery
+import com.photosearch.location.PlaceAliases
+import com.photosearch.utils.AppLogger
+import com.photosearch.utils.ImageOrientation
+import com.photosearch.utils.SearchQueryBuilder
+import com.photosearch.utils.TextNormalizer
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -62,11 +71,78 @@ class PhotoRepository(
     suspend fun maxIndexGen(): Int = withContext(Dispatchers.IO) { photoDao.getMaxIndexGen() ?: 0 }
     
     fun searchPhotos(query: String): Flow<List<PhotoEntity>> {
-        return if (query.isBlank()) {
-            photoDao.getAllPhotos()
-        } else {
-            photoDao.searchPhotos(query)
+        if (query.isBlank()) return photoDao.getAllPhotos()
+        val plan = SearchQueryBuilder.build(query)
+        if (plan.ftsQuery == null && !plan.isBusinessCardQuery) {
+            AppLogger.i("PhotoRepository", "SEARCH_NO_RESULT: raw='$query' (no searchable tokens)")
+            return flowOf(emptyList())
         }
+        if (plan.wasExpanded) {
+            AppLogger.i(
+                "PhotoRepository",
+                "SEARCH_QUERY_EXPANDED: raw='$query' -> fts='${plan.ftsQuery}' (businessCard=${plan.isBusinessCardQuery})"
+            )
+        }
+        val baseFlow: Flow<List<PhotoEntity>> = when {
+            plan.ftsQuery != null -> photoDao.searchPhotos(plan.ftsQuery)
+            else -> photoDao.getBusinessCards()
+        }
+        return baseFlow.map { ftsRows ->
+            val merged = LinkedHashMap<String, PhotoEntity>()
+            ftsRows.forEach { merged[it.contentUri] = it }
+
+            if (plan.isBusinessCardQuery) {
+                val bcRows = when {
+                    plan.businessCardRemainingFts == null -> photoDao.getBusinessCardsOnce()
+                    else -> {
+                        val ftsBc = try {
+                            photoDao.searchBusinessCardsFtsOnce(plan.businessCardRemainingFts)
+                        } catch (e: Exception) {
+                            AppLogger.w("PhotoRepository", "SEARCH_FTS_FALLBACK: ${e.message}")
+                            emptyList()
+                        }
+                        if (ftsBc.isNotEmpty()) ftsBc
+                        else runLikeSearch(plan.businessCardRemainingLikeGroups, businessCardOnly = true)
+                    }
+                }
+                bcRows.forEach { merged.putIfAbsent(it.contentUri, it) }
+            }
+
+            if (merged.isEmpty() && plan.likeGroups.isNotEmpty()) {
+                val likeRows = runLikeSearch(plan.likeGroups, businessCardOnly = false)
+                likeRows.forEach { merged.putIfAbsent(it.contentUri, it) }
+            }
+
+            val result = merged.values.sortedByDescending { it.indexedAt }
+            if (result.isEmpty()) {
+                AppLogger.i("PhotoRepository", "SEARCH_NO_RESULT: raw='$query', fts='${plan.ftsQuery}'")
+            }
+            result
+        }.flowOn(Dispatchers.IO)
+    }
+
+    private suspend fun runLikeSearch(groups: List<List<String>>, businessCardOnly: Boolean): List<PhotoEntity> {
+        if (groups.isEmpty()) return emptyList()
+        val cols = listOf("ocrText", "tags", "locationTags", "dateTags", "landmarkTags", "personNames", "phoneNumbers")
+        val whereClauses = ArrayList<String>()
+        val args = ArrayList<Any>()
+        if (businessCardOnly) whereClauses.add("isBusinessCard = 1")
+        for (variants in groups) {
+            val orClauses = ArrayList<String>()
+            for (v in variants) {
+                val escaped = v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                val pattern = "%$escaped%"
+                for (col in cols) {
+                    orClauses.add("$col LIKE ? ESCAPE '\\'")
+                    args.add(pattern)
+                }
+            }
+            if (orClauses.isNotEmpty()) {
+                whereClauses.add("(" + orClauses.joinToString(" OR ") + ")")
+            }
+        }
+        val sql = "SELECT * FROM photos WHERE " + whereClauses.joinToString(" AND ") + " ORDER BY indexedAt DESC"
+        return photoDao.searchRawOnce(SimpleSQLiteQuery(sql, args.toTypedArray()))
     }
     
     fun getBusinessCards(): Flow<List<PhotoEntity>> = photoDao.getBusinessCards()
@@ -88,10 +164,9 @@ class PhotoRepository(
         return indexPhoto(MediaImage(Uri.parse(uri), existing.dateModified, existing.size), gen)
     }
 
-    /** Faces of one photo -> names of the recognised (named) people. Never throws except cancellation. */
+    /** Faces of one photo -> names of the recognised (named) people. [bitmap] is already EXIF-upright. */
     private suspend fun indexFaces(uri: Uri, bitmap: Bitmap): String? = try {
-        val m = com.photosearch.utils.ImageOrientation.matrixFor(contentResolver, uri)
-        val up = com.photosearch.utils.ImageOrientation.upright(bitmap, m)
+        val up = ImageOrientation.upright(bitmap, null)
         try { faceIndex.indexFaces(uri.toString(), up) } finally { if (up !== bitmap) up.recycle() }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -110,11 +185,13 @@ class PhotoRepository(
                 return@withContext false
             }
             
-            com.photosearch.utils.AppLogger.d("PhotoRepository", "Loaded bitmap ${bitmap.width}x${bitmap.height} for ${mediaImage.uri}")
+            // v1.0.16: Correct EXIF orientation BEFORE OCR, YOLO, landmarks, and faces (logs IMAGE_ORIENTATION_FIXED)
+            bitmap = ImageOrientation.rotateIfNeeded(contentResolver, mediaImage.uri, bitmap)
+            com.photosearch.utils.AppLogger.d("PhotoRepository", "Loaded upright bitmap ${bitmap.width}x${bitmap.height} for ${mediaImage.uri}")
             
-            // Run OCR
+            // Run OCR + NFC/punctuation normalization
             val ocrText = try {
-                textRecognizer.recognizeText(bitmap)
+                TextNormalizer.normalize(textRecognizer.recognizeText(bitmap))
             } catch (e: Exception) {
                 com.photosearch.utils.AppLogger.e("PhotoRepository", "OCR failed for ${mediaImage.uri}, using empty text", e)
                 ""
@@ -165,11 +242,12 @@ class PhotoRepository(
                 null
             }
             
-            // Build location tags (bilingual)
+            // Build location tags (bilingual + country aliases + v1.0.16 modern city/district aliases)
             val locationTags = if (location != null) {
-                com.photosearch.location.CountryAliases.withAliases(context,
+                val withCountry = com.photosearch.location.CountryAliases.withAliases(context,
                     "${location.cityEn}/${location.cityKo}, ${location.countryEn}/${location.countryKo}",
                     location.countryCode, exifData?.latitude, exifData?.longitude)
+                TextNormalizer.normalize(PlaceAliases.normalizeLocationTags(withCountry, exifData?.latitude, exifData?.longitude, mediaImage.uri.toString()))
             } else {
                 ""
             }
@@ -200,7 +278,7 @@ class PhotoRepository(
             
             // Vision landmark recognition (photo content), OR-merged with GPS landmarks
             val visionTags = classifyVisionLandmarks(bitmap, exifData?.latitude, exifData?.longitude, mediaImage.uri)
-            val mergedLandmarkTags = mergeLandmarkTags(landmarkTags, visionTags)
+            val mergedLandmarkTags = TextNormalizer.normalize(mergeLandmarkTags(landmarkTags, visionTags))
 
             // Faces (people search). On failure keep the names the photo had before.
             val personNames = indexFaces(mediaImage.uri, bitmap)
@@ -364,11 +442,12 @@ class PhotoRepository(
                 null
             }
             
-            // Build location tags (bilingual)
+            // Build location tags (bilingual + country aliases + v1.0.16 modern city/district aliases)
             val locationTags = if (location != null) {
-                com.photosearch.location.CountryAliases.withAliases(context,
+                val withCountry = com.photosearch.location.CountryAliases.withAliases(context,
                     "${location.cityEn}/${location.cityKo}, ${location.countryEn}/${location.countryKo}",
                     location.countryCode, exifData?.latitude, exifData?.longitude)
+                TextNormalizer.normalize(PlaceAliases.normalizeLocationTags(withCountry, exifData?.latitude, exifData?.longitude, uri.toString()))
             } else {
                 ""
             }

@@ -10,7 +10,7 @@ import kotlin.coroutines.resumeWithException
 
 class TextRecognizer {
     
-    private val recognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+    private val recognizer by lazy { TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()) }
     
     suspend fun recognizeText(bitmap: Bitmap): String {
         return try {

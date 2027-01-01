@@ -2,7 +2,6 @@ package com.photosearch.location
 
 import android.content.Context
 import com.photosearch.utils.AppLogger
-import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.*
 
@@ -25,10 +24,10 @@ class OfflineGeocoder(context: Context) {
                 shared ?: OfflineGeocoder(context.applicationContext).also { shared = it }
             }
     }
-    
+
     private val cities: List<City>
     private val countries: Map<String, Country>
-    
+
     data class City(
         val name: String,
         val nameKo: String,
@@ -37,32 +36,16 @@ class OfflineGeocoder(context: Context) {
         val countryCode: String,
         val population: Int
     )
-    
+
     data class Country(
         val code: String,
         val nameEn: String,
         val nameKo: String
     )
-    
+
     init {
-        // Try to load full GeoNames data first, fall back to curated dataset
         val (citiesList, countriesMap) = try {
-            val fullJson = context.assets.open("geocoding_data_full.json").bufferedReader().use { it.readText() }
-            val full = JSONObject(fullJson)
-            val citiesArray = full.getJSONArray("cities")
-            val loadedCities = (0 until citiesArray.length()).map { i ->
-                val city = citiesArray.getJSONObject(i)
-                City(
-                    name = city.getString("name"),
-                    nameKo = city.optString("ko", city.getString("name")), // Use English if no Korean
-                    lat = city.getDouble("lat"),
-                    lon = city.getDouble("lon"),
-                    countryCode = city.getString("country"),
-                    population = 15000 // GeoNames cities15000 baseline
-                )
-            }
-            
-            // Load countries from curated set (has Korean names)
+            // Load curated dataset first for countries and modern Korean city name overrides (v1.0.16)
             val curatedJson = context.assets.open("geocoding_data.json").bufferedReader().use { it.readText() }
             val curated = JSONObject(curatedJson)
             val countriesArray = curated.getJSONArray("countries")
@@ -75,15 +58,45 @@ class OfflineGeocoder(context: Context) {
                     nameKo = country.getString("ko")
                 )
             }.toMap()
-            
-            AppLogger.i("OfflineGeocoder", "Loaded full GeoNames dataset: ${loadedCities.size} cities, ${loadedCountries.size} countries")
+
+            val curatedCityKo = HashMap<Pair<String, String>, String>()
+            val curatedCities = curated.optJSONArray("cities")
+            if (curatedCities != null) {
+                for (i in 0 until curatedCities.length()) {
+                    val c = curatedCities.getJSONObject(i)
+                    val en = c.getString("name").lowercase()
+                    val cc = c.getString("country")
+                    val ko = c.optString("ko", "")
+                    if (ko.isNotEmpty()) curatedCityKo[en to cc] = ko
+                }
+            }
+
+            val fullJson = context.assets.open("geocoding_data_full.json").bufferedReader().use { it.readText() }
+            val full = JSONObject(fullJson)
+            val citiesArray = full.getJSONArray("cities")
+            val loadedCities = (0 until citiesArray.length()).map { i ->
+                val city = citiesArray.getJSONObject(i)
+                val nameEn = city.getString("name")
+                val cc = city.getString("country")
+                val rawKo = curatedCityKo[nameEn.lowercase() to cc] ?: city.optString("ko", nameEn)
+                val modernKo = PlaceAliases.modernizeCityKo(nameEn, rawKo)
+                City(
+                    name = nameEn,
+                    nameKo = modernKo,
+                    lat = city.getDouble("lat"),
+                    lon = city.getDouble("lon"),
+                    countryCode = cc,
+                    population = 15000
+                )
+            }
+
+            AppLogger.i("OfflineGeocoder", "Loaded full GeoNames dataset: ${loadedCities.size} cities, ${loadedCountries.size} countries (with ${curatedCityKo.size} curated modern Korean overrides)")
             Pair(loadedCities, loadedCountries)
         } catch (e: Exception) {
             AppLogger.w("OfflineGeocoder", "Failed to load full dataset, using curated: ${e.message}")
-            // Fall back to curated dataset
             val jsonString = context.assets.open("geocoding_data.json").bufferedReader().use { it.readText() }
             val json = JSONObject(jsonString)
-            
+
             val countriesArray = json.getJSONArray("countries")
             val loadedCountries = (0 until countriesArray.length()).map { i ->
                 val country = countriesArray.getJSONObject(i)
@@ -94,54 +107,52 @@ class OfflineGeocoder(context: Context) {
                     nameKo = country.getString("ko")
                 )
             }.toMap()
-            
+
             val citiesArray = json.getJSONArray("cities")
             val loadedCities = (0 until citiesArray.length()).map { i ->
                 val city = citiesArray.getJSONObject(i)
+                val nameEn = city.getString("name")
                 City(
-                    name = city.getString("name"),
-                    nameKo = city.getString("ko"),
+                    name = nameEn,
+                    nameKo = PlaceAliases.modernizeCityKo(nameEn, city.getString("ko")),
                     lat = city.getDouble("lat"),
                     lon = city.getDouble("lon"),
                     countryCode = city.getString("country"),
                     population = 15000
                 )
             }
-            
+
             AppLogger.i("OfflineGeocoder", "Loaded curated dataset: ${loadedCities.size} cities, ${loadedCountries.size} countries")
             Pair(loadedCities, loadedCountries)
         }
-        
+
         cities = citiesList
         countries = countriesMap
     }
-    
+
     fun reverseGeocode(latitude: Double, longitude: Double): GeoLocation? {
         if (cities.isEmpty()) {
             AppLogger.w("OfflineGeocoder", "GEOCODE_NO_DATA: No city data loaded")
             return null
         }
-        
-        // Find nearest city using Haversine distance
+
         val nearestCity = cities.minByOrNull { city ->
             haversineDistance(latitude, longitude, city.lat, city.lon)
         }
-        
+
         if (nearestCity == null) {
             AppLogger.w("OfflineGeocoder", "GEOCODE_NO_MATCH: Could not find nearest city for lat=$latitude, lon=$longitude")
             return null
         }
-        
+
         val distance = haversineDistance(latitude, longitude, nearestCity.lat, nearestCity.lon)
-        
         val country = countries[nearestCity.countryCode]
         if (country == null) {
             AppLogger.w("OfflineGeocoder", "GEOCODE_NO_COUNTRY: Country ${nearestCity.countryCode} not found for city ${nearestCity.name}")
             return null
         }
-        
-        AppLogger.d("OfflineGeocoder", "GEOCODED: lat=$latitude, lon=$longitude -> ${nearestCity.name}, ${country.nameEn} (${distance.toInt()}km)")
-        
+
+        AppLogger.d("OfflineGeocoder", "GEOCODED: lat=$latitude, lon=$longitude -> ${nearestCity.name}/${nearestCity.nameKo}, ${country.nameEn} (${distance.toInt()}km)")
         return GeoLocation(
             cityEn = nearestCity.name,
             cityKo = nearestCity.nameKo,
@@ -150,22 +161,15 @@ class OfflineGeocoder(context: Context) {
             countryCode = country.code
         )
     }
-    
-    /**
-     * Calculate Haversine distance between two points in kilometers
-     */
+
     private fun haversineDistance(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val earthRadius = 6371.0 // Earth radius in km
-        
+        val earthRadius = 6371.0
         val dLat = Math.toRadians(lat2 - lat1)
         val dLon = Math.toRadians(lon2 - lon1)
-        
-        val a = sin(dLat / 2).pow(2) + 
-                cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * 
+        val a = sin(dLat / 2).pow(2) +
+                cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
                 sin(dLon / 2).pow(2)
-        
         val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        
         return earthRadius * c
     }
 }

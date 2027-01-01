@@ -129,22 +129,35 @@ class FaceIndexBehaviourTest {
     }
 
     @Test
-    fun savingANamePullsInMatchingUnnamedClustersButNotStrangersOrConfirmedFaces() = runBlocking {
+    fun savingANameDoesNotSilentAutoMergeAndMergePreviewMergesOnlyConfirmed() = runBlocking {
         val faces = db.faceDao()
         val dongwi = person(null)
         (0..2).forEach { face("a$it", around(D), dongwi) }
-        val c1 = person(null); (0..1).forEach { face("b$it", around(D), c1) }
+        val c1 = person(null)
+        val b0 = face("b0", around(D), c1)
+        val b1 = face("b1", around(D), c1)
         val confirmedInC1 = face("b9", around(D), c1, confirmed = 1)
         val stranger = person(null); (0..1).forEach { face("s$it", around(unit()), stranger) }
 
         fi.rename(dongwi, "동휘")
-        val merged = fi.autoMergeInto(dongwi)     // also runs in the background after rename; whichever runs first does the work
-        assertTrue(merged >= 0)
-        Thread.sleep(300)
-        assertEquals(5, faces.getFacesForPerson(dongwi).size)
-        assertEquals(c1, faces.getFace(confirmedInC1)!!.personId)                // user-confirmed face stays
+        // v1.0.16: naming does NOT silently auto-merge unnamed clusters
+        assertEquals(3, faces.getFacesForPerson(dongwi).size)
+
+        val preview = fi.planMergePreview(dongwi)!!
+        assertEquals(setOf(b0, b1), preview.candidates.map { it.faceId }.toSet())
+        assertTrue(confirmedInC1 !in preview.candidates.map { it.faceId })
+
+        // User confirms only b0, unchecks b1
+        val merged = fi.applyMergePreview(preview, confirmedFaceIds = setOf(b0))
+        assertEquals(1, merged)
+        assertEquals(4, faces.getFacesForPerson(dongwi).size)
+        assertEquals(dongwi, faces.getFace(b0)!!.personId)
+        assertEquals(c1, faces.getFace(b1)!!.personId)
+        assertEquals(c1, faces.getFace(confirmedInC1)!!.personId)
         assertEquals(2, faces.getFacesForPerson(stranger).size)
-        assertEquals(5, db.photoDao().searchPhotos("동휘").first().size)
+        val b0Assign = faces.getAssignmentsForFace(b0).first()
+        assertEquals("merge", b0Assign.source)
+        assertEquals("MERGE_CONFIRMED", b0Assign.path)
     }
 
     @Test
@@ -186,9 +199,10 @@ class FaceIndexBehaviourTest {
         val now = faces.getFacesForPhoto("p0").single()
         assertEquals(munjun, now.personId)
         assertEquals(1, now.confirmed)
-        // auto-merge after naming never takes it either
+        // merge preview never proposes a confirmed face either
         val loose = person(null); face("l0", around(D), loose)
-        fi.autoMergeInto(dongwi)
+        val preview = fi.planMergePreview(dongwi)!!
+        assertTrue(now.id !in preview.candidates.map { it.faceId })
         assertEquals(munjun, faces.getFacesForPhoto("p0").single().personId)
     }
 }

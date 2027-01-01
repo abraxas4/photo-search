@@ -25,6 +25,9 @@ interface FaceDao {
     @Query("SELECT * FROM faces WHERE id = :id")
     suspend fun getFace(id: Long): FaceEntity?
 
+    @Query("SELECT * FROM faces")
+    suspend fun getAllFaces(): List<FaceEntity>
+
     @Query("SELECT f.id AS id, f.personId AS personId, f.embedding AS embedding, f.confirmed AS confirmed, f.aligned AS aligned, COALESCE(p.indexGen, 0) AS photoGen FROM faces f LEFT JOIN photos p ON p.contentUri = f.photoUri")
     suspend fun getAllFaceEmbeddings(): List<FaceEmbeddingRow>
 
@@ -111,6 +114,39 @@ interface FaceDao {
     /** Rejects of persons that no longer exist (an unnamed cluster that lost its last face). */
     @Query("DELETE FROM face_rejects WHERE personId NOT IN (SELECT id FROM persons)")
     suspend fun deleteOrphanRejects(): Int
+
+    // ---- v1.0.16: per-face assignment provenance (DB) + baseline stats ----
+
+    @Insert
+    suspend fun insertAssignment(assignment: FaceAssignmentEntity): Long
+
+    @Query("SELECT * FROM face_assignments WHERE faceId = :faceId ORDER BY id DESC")
+    suspend fun getAssignmentsForFace(faceId: Long): List<FaceAssignmentEntity>
+
+    @Query("DELETE FROM face_assignments WHERE faceId IN (:faceIds)")
+    suspend fun deleteAssignmentsForFaces(faceIds: List<Long>)
+
+    @Query("""
+        SELECT a.source AS source, COUNT(*) AS count
+        FROM face_assignments a
+        INNER JOIN (
+            SELECT faceId, MAX(id) AS maxId FROM face_assignments GROUP BY faceId
+        ) latest ON a.id = latest.maxId
+        INNER JOIN faces f ON f.id = a.faceId
+        GROUP BY a.source
+    """)
+    suspend fun getLatestAssignmentSourceCounts(): List<AssignmentSourceCount>
+
+    @Query("""
+        SELECT COUNT(*) FROM (
+            SELECT photoUri, personId FROM faces f
+            JOIN persons p ON p.id = f.personId
+            WHERE p.unsorted = 0
+            GROUP BY photoUri, personId
+            HAVING COUNT(*) > 1
+        )
+    """)
+    suspend fun countSamePhotoDuplicatePersons(): Int
 
     /** Re-computes photos.personNames (FTS-indexed) for one photo from its faces' named persons. */
     @Query("""

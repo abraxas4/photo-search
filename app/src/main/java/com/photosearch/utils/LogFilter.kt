@@ -1,8 +1,7 @@
 package com.photosearch.utils
 
 /**
- * v1.0.12: App Logs filter chips. Works on whole log entries (an entry is a timestamped line plus any
- * following lines such as a stack trace). Only the view is filtered; the log file is never changed.
+ * v1.0.12, updated v1.0.16: App Logs filter chips.
  */
 object LogFilter {
     enum class Category(val label: String) { ALL("All"), FACES("Faces"), INDEXING("Indexing"), ERRORS("Errors") }
@@ -10,11 +9,11 @@ object LogFilter {
     data class Entry(val level: String, val tag: String, val text: String)
 
     private val head = Regex("""^\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} (\w+)/([^:]+): (.*)$""")
-    private val faceTags = setOf("FaceIndex", "FaceEngine", "FaceAligner", "FaceClustering", "People")
+    private val faceTags = setOf("FaceIndex", "FaceEngine", "FaceAligner", "FaceClustering", "People", "DbBackup")
     private val faceWords = Regex("""\b(FACE_\w*|PERSON_\w*)""")
     private val indexingTags = setOf("IndexingWorker", "PhotoRepository", "LandmarkFinder", "VisionLandmarkClassifier",
-        "OfflineGeocoder", "ObjectDetector", "TextRecognizer", "ExifExtractor", "CountryAliases", "MediaScanner", "MainViewModel")
-    private val indexingWords = Regex("""\b(INDEX\w*|FULL_REINDEX\w*|RESCAN\w*|LANDMARK\w*|GEOCOD\w*|VISION\w*|COUNTRY_ALIAS\w*|SKIP|BATTERY\w*|LIMITS)\b""")
+        "OfflineGeocoder", "ObjectDetector", "TextRecognizer", "ExifExtractor", "CountryAliases", "PlaceAliases", "ImageOrientation", "MediaScanner", "MainViewModel")
+    private val indexingWords = Regex("""\b(INDEX\w*|FULL_REINDEX\w*|RESCAN\w*|LANDMARK\w*|GEOCOD\w*|VISION\w*|COUNTRY_ALIAS\w*|PLACE_ALIAS\w*|IMAGE_ORIENTATION\w*|SEARCH_\w*|SKIP|BATTERY\w*|LIMITS)\b""")
     private val errorWords = Regex("""\b\w*(_FAILED|_ERROR)\b""")
 
     fun parse(log: String): List<Entry> {
@@ -42,7 +41,6 @@ object LogFilter {
         Category.ERRORS -> isError(e)
     }
 
-    /** Entries of [c], in file order, joined back as text (what Copy copies). */
     fun filter(log: String, c: Category): List<String> =
         if (c == Category.ALL) parse(log).map { it.text } else parse(log).filter { matches(it, c) }.map { it.text }
 }

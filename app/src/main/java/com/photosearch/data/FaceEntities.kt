@@ -62,6 +62,27 @@ data class FaceRejectEntity(
     val createdAt: Long
 )
 
+/**
+ * v1.0.16: Per-face assignment provenance stored in DB (summaries go to the 500KB log file).
+ * [source]: "auto", "manual", "move-along", "merge", "reclassify", or "unknown".
+ * [path]: concrete decision path (e.g. AUTO_ASSIGN, CLUSTER_JOIN, CLUSTER_NEW, MERGE_CONFIRMED, MOVE_PICKED, MOVE_ALONG).
+ */
+@Entity(
+    tableName = "face_assignments",
+    indices = [Index(value = ["faceId"]), Index(value = ["personId"])]
+)
+data class FaceAssignmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val faceId: Long,
+    val personId: Long,
+    val source: String,
+    val path: String,
+    val bestSim: Float? = null,
+    val secondBestSim: Float? = null,
+    val secondBestPersonId: Long? = null,
+    val createdAt: Long
+)
+
 /** People screen row. */
 data class PersonSummary(
     val id: Long,
@@ -73,3 +94,8 @@ data class PersonSummary(
 ) {
     val isUnsorted: Boolean get() = unsorted == 1
 }
+
+data class AssignmentSourceCount(
+    val source: String,
+    val count: Int
+)

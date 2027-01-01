@@ -107,8 +107,10 @@ class FaceLearningBehaviourTest {
         val (munjun, _, w) = mixedMunjun()
         fi.applyRemove(fi.planRemove(w[0])!!)
         val out = faces.getFace(w[1])!!.personId
-        // v1.0.12: the removed (unnamed) cluster is 0.75 like 문준, so auto-merge after naming took w1, w2 back
-        fi.autoMergeInto(munjun)
+        // v1.0.16: merge preview respects rejects and never proposes removed look-alikes back
+        val preview = fi.planMergePreview(munjun)!!
+        assertTrue(w[1] !in preview.candidates.map { it.faceId })
+        assertTrue(w[2] !in preview.candidates.map { it.faceId })
         assertEquals(out, faces.getFace(w[1])!!.personId)
         assertEquals(out, faces.getFace(w[2])!!.personId)
         assertEquals(5, faces.getFacesForPerson(munjun).size)
@@ -217,21 +219,69 @@ class FaceLearningBehaviourTest {
     }
 
     @Test
-    fun aChangedFacePipelineKeepsNamesDuringIndexNow() = runBlocking {
+    fun rule098RemovedSoUnconfirmedFacesRematchWhileConfirmedStay() = runBlocking {
         val faces = db.faceDao()
         val munjun = person("문준")
-        val unnamed = person(null)
-        face("m0", around(M), munjun)
-        face("x0", unit(), unnamed)
+        face("m0", around(M), munjun, confirmed = 0)
+        face("m1", around(M), munjun, confirmed = 1)
         IndexPrefs.requestFullReindex(ctx, 0)
-        // the new pipeline gives a completely different embedding for the same detections
-        val newM = unit()
-        fi.assignFaces("m0", listOf(detected(newM)))
-        assertEquals(munjun, faces.getFacesForPhoto("m0").single().personId)    // name kept (FACE_LABEL_CARRIED)
-        fi.assignFaces("x0", listOf(detected(unit())))
-        assertNotEquals(munjun, faces.getFacesForPhoto("x0").single().personId) // unnamed: matched again
-        // the same embedding as stored is just matched as before
-        fi.assignFaces("m0", listOf(detected(newM)))
-        assertEquals(munjun, faces.getFacesForPhoto("m0").single().personId)
+        // v1.0.16: 0.98 keep-existing-label rule removed -> unconfirmed face with different embedding is re-matched
+        fi.assignFaces("m0", listOf(detected(unit())))
+        assertNotEquals(munjun, faces.getFacesForPhoto("m0").single().personId)
+        // User-confirmed face still keeps its person
+        fi.assignFaces("m1", listOf(detected(unit())))
+        assertEquals(munjun, faces.getFacesForPhoto("m1").single().personId)
+    }
+
+    @Test
+    fun moveAlongFacesAreNotAddedToRejectListOnlyPickedFaceIsLearned() = runBlocking {
+        val faces = db.faceDao()
+        val (munjun, _, w) = mixedMunjun()
+        val dongwi = person("동휘")
+        face("d0", around(D), dongwi)
+
+        val plan = fi.planMove(w[0], dongwi)!!
+        assertEquals(3, plan.moves.size) // w0 picked + w1, w2 move-along
+        fi.applyMove(plan)
+        // Only the picked face w0 is added to 문준's reject list, NOT move-along faces w1, w2
+        assertEquals(1, faces.observeRejectCount(munjun).first())
+        val a0 = faces.getAssignmentsForFace(w[0]).first()
+        val a1 = faces.getAssignmentsForFace(w[1]).first()
+        assertEquals("manual", a0.source)
+        assertEquals("move-along", a1.source)
+    }
+
+    @Test
+    fun reclassifyPreviewUsesOnlyConfirmedFacesAndAppliesOnlyAccepted() = runBlocking {
+        val faces = db.faceDao()
+        val munjun = person("문준")
+        val dongwi = person("동휘")
+        val unanchored = person("민수")
+        // Confirmed anchors for 문준 and 동휘
+        face("mc0", around(M, 0.1f), munjun, confirmed = 1)
+        face("dc0", around(D, 0.1f), dongwi, confirmed = 1)
+        // Unconfirmed face of 동휘 wrongly placed under 문준
+        val wrong = face("w0", around(D, 0.1f), munjun, confirmed = 0)
+        // Stranger wrongly placed under 문준
+        val stranger = face("st0", unit(), munjun, confirmed = 0)
+        // Unanchored named person should not be touched
+        val untouched = face("u0", around(M, 0.1f), unanchored, confirmed = 0)
+
+        val plan = fi.planReclassify()
+        assertEquals(2, plan.confirmedAnchorsCount)
+        assertEquals(2, plan.peopleWithAnchors)
+        assertEquals(1, plan.skippedNoAnchor)
+        val byId = plan.changes.associateBy { it.faceId }
+        assertEquals(dongwi, byId[wrong]?.toPersonId)
+        assertNull(byId[stranger]?.toPersonId)
+        assertTrue(untouched !in byId)
+
+        // Apply only the move of 'wrong', leave 'stranger' unchecked
+        val applied = fi.applyReclassify(plan, acceptedFaceIds = setOf(wrong))
+        assertEquals(1, applied)
+        assertEquals(dongwi, faces.getFace(wrong)!!.personId)
+        assertEquals(munjun, faces.getFace(stranger)!!.personId)
+        assertEquals(unanchored, faces.getFace(untouched)!!.personId)
+        assertEquals("reclassify", faces.getAssignmentsForFace(wrong).first().source)
     }
 }

@@ -1,7 +1,7 @@
 package com.photosearch.utils
 
 object KoreanTagSynonyms {
-    
+
     // Map of COCO class labels to Korean synonyms
     private val synonymMap = mapOf(
         "person" to listOf("사람", "인물"),
@@ -85,49 +85,69 @@ object KoreanTagSynonyms {
         "hair drier" to listOf("헤어드라이어", "드라이어"),
         "toothbrush" to listOf("칫솔")
     )
-    
-    // Reverse map for Korean -> English lookup
-    private val reverseMap: Map<String, String> by lazy {
-        val map = mutableMapOf<String, String>()
+
+    // Reverse map for Korean -> English lookup (multi-valued so collisions like "의자" -> bench, chair are preserved)
+    private val reverseMultiMap: Map<String, List<String>> by lazy {
+        val map = LinkedHashMap<String, MutableList<String>>()
         synonymMap.forEach { (english, koreans) ->
             koreans.forEach { korean ->
-                map[korean.lowercase()] = english
+                map.getOrPut(korean.lowercase()) { mutableListOf() }.add(english)
             }
         }
         map
     }
-    
+
     fun getKoreanSynonyms(englishLabel: String): List<String> {
         return synonymMap[englishLabel.lowercase()] ?: emptyList()
     }
-    
-    fun getEnglishLabel(koreanWord: String): String? {
-        return reverseMap[koreanWord.lowercase()]
+
+    /** Returns all matching English COCO labels for a Korean synonym (preserves collisions like "의자"). */
+    fun getEnglishLabels(koreanWord: String): List<String> {
+        return reverseMultiMap[koreanWord.lowercase()] ?: emptyList()
     }
-    
+
+    fun getEnglishLabel(koreanWord: String): String? {
+        return reverseMultiMap[koreanWord.lowercase()]?.lastOrNull()
+    }
+
+    fun isKnownKoreanSynonym(word: String): Boolean = reverseMultiMap.containsKey(word.lowercase())
+
+    /**
+     * Expands a single normalized term into itself plus bidirectional YOLO synonyms (and basic English singular).
+     */
+    fun expandTerm(term: String): List<String> {
+        val lower = term.lowercase()
+        val out = LinkedHashSet<String>()
+        out.add(term)
+        // Korean -> English
+        reverseMultiMap[lower]?.forEach { out.add(it) }
+        // English -> Korean
+        synonymMap[lower]?.forEach { out.add(it) }
+        // Simple English plural -> singular (e.g. "dogs" -> "dog", "cats" -> "cat")
+        if (lower.length > 3 && lower.endsWith("s") && !synonymMap.containsKey(lower)) {
+            val singular = lower.dropLast(1)
+            if (synonymMap.containsKey(singular)) {
+                out.add(singular)
+                synonymMap[singular]?.forEach { out.add(it) }
+            }
+        }
+        return out.toList()
+    }
+
     fun matchesTag(query: String, tag: String): Boolean {
         val queryLower = query.lowercase()
         val tagLower = tag.lowercase()
-        
-        // Direct match
-        if (tagLower.contains(queryLower)) {
-            return true
+
+        if (tagLower.contains(queryLower)) return true
+
+        getEnglishLabels(queryLower).forEach { englishLabel ->
+            if (tagLower.contains(englishLabel)) return true
         }
-        
-        // Check if query is Korean and matches English tag
-        getEnglishLabel(queryLower)?.let { englishLabel ->
-            if (tagLower.contains(englishLabel)) {
-                return true
-            }
-        }
-        
-        // Check if query is English and tag has Korean synonym
+
         getKoreanSynonyms(queryLower).forEach { korean ->
-            if (korean.contains(queryLower)) {
-                return true
-            }
+            if (korean.contains(queryLower)) return true
         }
-        
+
         return false
     }
 }

@@ -11,6 +11,8 @@ import kotlin.math.sqrt
  * v1.0.13, learning from the user's corrections: a cluster can carry a [RejectModel] (faces the user took out
  * of it). A face is not given to that cluster when it is at least as similar to the rejected faces as to the
  * cluster itself ([FaceConfig.FACE_REJECT_RULE]); the next best cluster is used instead.
+ *
+ * v1.0.16: [Decision] also records [secondBestClusterId] and [secondBestSim] for DB provenance logging.
  */
 class FaceClustering(
     private val clusterSim: Float = FaceConfig.FACE_CLUSTER_SIM,
@@ -27,7 +29,8 @@ class FaceClustering(
      */
     data class Decision(
         val kind: Kind, val clusterId: Long?, val bestClusterId: Long?, val bestSim: Float, val threshold: Float,
-        val rejectedClusterId: Long? = null, val rejectedSim: Float = Float.NaN, val rejectSim: Float = Float.NaN
+        val rejectedClusterId: Long? = null, val rejectedSim: Float = Float.NaN, val rejectSim: Float = Float.NaN,
+        val secondBestClusterId: Long? = null, val secondBestSim: Float = Float.NaN
     )
 
     private val clusters = LinkedHashMap<Long, Cluster>()
@@ -67,31 +70,42 @@ class FaceClustering(
     fun decide(e: FloatArray): Decision {
         var best: Cluster? = null
         var bestSim = -2f
+        var secondBest: Cluster? = null
+        var secondBestSim = -2f
         var blocked: Cluster? = null
         var blockedSim = -2f
         var blockedRejectSim = Float.NaN
         for (c in clusters.values) {
             if (c.count == 0) continue
             val s = cosineToSum(e, c.sum)
-            if (s <= bestSim) continue
             val r = rejects[c.id]?.sim(e)
             if (r != null && r >= s) {
                 if (s > blockedSim) { blocked = c; blockedSim = s; blockedRejectSim = r }
                 continue
             }
-            bestSim = s; best = c
+            if (s > bestSim) {
+                secondBest = best
+                secondBestSim = bestSim
+                bestSim = s
+                best = c
+            } else if (s > secondBestSim) {
+                secondBest = c
+                secondBestSim = s
+            }
         }
         // Report a skip only when it changed the outcome: the skipped cluster was the most similar and would have passed.
         val skip = blocked?.takeIf { blockedSim > bestSim && blockedSim >= threshold(it) }
         val rid = skip?.id
         val rs = if (skip != null) blockedSim else Float.NaN
         val rr = if (skip != null) blockedRejectSim else Float.NaN
-        if (best == null) return Decision(Kind.NEW, null, null, Float.NaN, clusterSim, rid, rs, rr)
+        val secId = secondBest?.id
+        val secSim = if (secondBest != null) secondBestSim else Float.NaN
+        if (best == null) return Decision(Kind.NEW, null, null, Float.NaN, clusterSim, rid, rs, rr, secId, secSim)
         val th = threshold(best)
         return if (bestSim >= th) {
-            Decision(if (best.named) Kind.AUTO_ASSIGN else Kind.JOIN, best.id, best.id, bestSim, th, rid, rs, rr)
+            Decision(if (best.named) Kind.AUTO_ASSIGN else Kind.JOIN, best.id, best.id, bestSim, th, rid, rs, rr, secId, secSim)
         } else {
-            Decision(Kind.NEW, null, best.id, bestSim, th, rid, rs, rr)
+            Decision(Kind.NEW, null, best.id, bestSim, th, rid, rs, rr, secId, secSim)
         }
     }
 
@@ -117,12 +131,6 @@ class FaceClustering(
         t.count += f.count
     }
 
-    /**
-     * Faces the user took out of one person, grouped the same way faces are clustered (a removed face joins the
-     * most similar group if cosine >= FACE_CLUSTER_SIM, else starts a group). Comparing a face with a group's mean
-     * puts "not this person" on the same footing as the person's own mean: one removed face is a weak example,
-     * five removed faces of the same look-alike are a strong one. Several different look-alikes stay apart.
-     */
     class RejectModel(private val joinSim: Float = FaceConfig.FACE_CLUSTER_SIM) {
         private val groups = ArrayList<FloatArray>()
         val members = ArrayList<FloatArray>()
@@ -137,7 +145,6 @@ class FaceClustering(
             else groups.add(e.copyOf())
         }
 
-        /** Highest similarity of [e] to a group of rejected faces; NaN when there are none. */
         fun sim(e: FloatArray): Float {
             if (groups.isEmpty()) return Float.NaN
             var best = -2f
@@ -145,7 +152,6 @@ class FaceClustering(
             return best
         }
 
-        /** True if [e] goes with the rejected faces rather than with a person whose similarity is [personSim]. */
         fun blocks(e: FloatArray, personSim: Float): Boolean = groups.isNotEmpty() && sim(e) >= personSim
 
         companion object {
@@ -154,17 +160,9 @@ class FaceClustering(
         }
     }
 
-    /** [sum] of the [members] faces that make up a person's centre; [how] says where it started (for the log). */
     class Center(val sum: FloatArray, val members: Int, val how: String)
 
     companion object {
-        /**
-         * A person's centre that wrong faces cannot drag (for 정리): starts from the face with the most look-alikes
-         * (cosine >= [sim]) among at most [sample] faces, then three times: centre = all faces at least [sim] similar
-         * to the current centre. A plain mean of a mixed-up person is a blur that every face is a little like; this
-         * finds the biggest consistent group. (User-confirmed faces are not used as the start: one unusual confirmed
-         * face, e.g. a baby photo, would pull the centre to itself. They are simply never proposed by 정리.)
-         */
         fun robustCenter(faces: List<FloatArray>, sim: Float, sample: Int = FaceConfig.FACE_CLEANUP_SAMPLE): Center {
             val dim = faces.firstOrNull()?.size ?: 128
             if (faces.isEmpty()) return Center(FloatArray(dim), 0, "no faces")

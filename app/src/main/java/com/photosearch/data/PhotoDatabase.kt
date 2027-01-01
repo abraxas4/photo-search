@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class, FaceRejectEntity::class],
-    version = 6,
+    entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class, FaceRejectEntity::class, FaceAssignmentEntity::class],
+    version = 7,
     exportSchema = true
 )
 abstract class PhotoDatabase : RoomDatabase() {
@@ -175,14 +175,48 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v1.0.16: face_assignments table storing per-face assignment provenance (path, best/second-best sim, source).
+         * Existing faces are seeded as 'manual' if confirmed=1 else 'unknown'.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 6->7 STARTED =====")
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `face_assignments` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`faceId` INTEGER NOT NULL, " +
+                        "`personId` INTEGER NOT NULL, " +
+                        "`source` TEXT NOT NULL, " +
+                        "`path` TEXT NOT NULL, " +
+                        "`bestSim` REAL, " +
+                        "`secondBestSim` REAL, " +
+                        "`secondBestPersonId` INTEGER, " +
+                        "`createdAt` INTEGER NOT NULL)"
+                )
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_face_assignments_faceId` ON `face_assignments` (`faceId`)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_face_assignments_personId` ON `face_assignments` (`personId`)")
+                database.execSQL(
+                    "INSERT INTO face_assignments (faceId, personId, source, path, bestSim, secondBestSim, secondBestPersonId, createdAt) " +
+                        "SELECT id, personId, CASE WHEN confirmed = 1 THEN 'manual' ELSE 'unknown' END, 'MIGRATED', NULL, NULL, NULL, createdAt FROM faces"
+                )
+                val c = database.query("SELECT COUNT(*) FROM face_assignments")
+                c.moveToFirst()
+                val seeded = c.getInt(0)
+                c.close()
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 6->7 COMPLETED: face_assignments created, seeded $seeded existing faces =====")
+            }
+        }
+
         fun getInstance(context: Context): PhotoDatabase {
             return INSTANCE ?: synchronized(this) {
+                com.photosearch.utils.DbBackup.backupBeforeMigrationIfNeeded(context.applicationContext, 7)
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     PhotoDatabase::class.java,
                     "photo_search.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             com.photosearch.utils.AppLogger.i("PhotoDatabase", "DB_OPEN_OK version=${db.version}")
