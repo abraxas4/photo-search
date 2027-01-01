@@ -241,7 +241,7 @@ class V1019FixesTest {
 
         val newer = File(ctx.cacheDir, "newer.db")
         backup.copyTo(newer, overwrite = true)
-        android.database.sqlite.SQLiteDatabase.openDatabase(newer.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.version = 11 }
+        android.database.sqlite.SQLiteDatabase.openDatabase(newer.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.version = 12 }
         assertNotNull(DbBackup.checkImportable(newer))
         assertNull(DbBackup.importBackupFromUri(ctx, Uri.fromFile(newer)))
         assertFalse(DbBackup.restoreBackup(ctx, newer))
@@ -251,9 +251,9 @@ class V1019FixesTest {
 
     @Test
     fun backupBeforeMigrationTargetsCurrentVersion9() {
-        assertEquals(10, DbBackup.CURRENT_DB_VERSION)
+        assertEquals(11, DbBackup.CURRENT_DB_VERSION)
         val src = File("src/main/java/com/photosearch/data/PhotoDatabase.kt").readText()
-        assertTrue(src.contains("backupBeforeMigrationIfNeeded(context.applicationContext, 10)"))
+        assertTrue(src.contains("backupBeforeMigrationIfNeeded(context.applicationContext, 11)"))
     }
 
     // ---- LOW: unfinished full reindex held after update ----

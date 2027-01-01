@@ -56,7 +56,12 @@ object SearchQueryBuilder {
         /** LIKE substring variants for this single term (non-tags columns only). Empty for pure Latin terms. */
         val likeTerms: List<String>,
         /** Exact JSON YOLO tag labels to match via `tags LIKE '%"label":"<x>"%'`. */
-        val tagLabels: List<String> = emptyList()
+        val tagLabels: List<String> = emptyList(),
+        /**
+         * v1.0.21: for a month term ("3월", "03월", "3월15일", "1월에"), regex the photo text must match, e.g. (?<!\d)0?3월.
+         * LIKE candidates are filtered with it so "3월" finds OCR "2024년3월15일"/"03월" while "1월에" does not find "11월".
+         */
+        val monthPattern: Regex? = null
     )
 
     data class QueryPlan(
@@ -245,23 +250,34 @@ object SearchQueryBuilder {
             }
         }
 
-        // v1.0.20: month terms ("3월", "12월", "3월15일") use FTS tokens only. Substring LIKE '%3월%' would also match "13월".
-        var likes = likeParts.toList()
-        if (MONTH_TERM.matches(original)) {
-            if (likes.isNotEmpty()) AppLogger.d("SearchQueryBuilder", "SEARCH_MONTH_TERM_NO_SUBSTRING: '$original' matched by FTS tokens only; substring LIKE skipped so e.g. '13월' is not matched (${likes.size} LIKE variants dropped)")
-            likes = emptyList()
+        // v1.0.21: month terms use FTS tokens PLUS substring LIKE, and the LIKE candidates are filtered by monthPattern
+        // (v1.0.20 dropped LIKE, so OCR "2024년3월15일" and "03월" were missed; plain LIKE '%1월%' would match "11월").
+        val likes = likeParts.toList()
+        val monthPattern = monthPatternFor(original) ?: stripped?.let { monthPatternFor(it) }
+        if (monthPattern != null) {
+            AppLogger.d("SearchQueryBuilder", "SEARCH_MONTH_TERM_FILTERED_LIKE: '$original' uses FTS + substring LIKE, LIKE candidates must match /${monthPattern.pattern}/")
         }
 
         return TermGroup(
             rawTerm = original,
             ftsQuery = ftsParts.takeIf { it.isNotEmpty() }?.joinToString(" OR "),
             likeTerms = likes,
-            tagLabels = tagLabelParts.toList()
+            tagLabels = tagLabelParts.toList(),
+            monthPattern = monthPattern
         )
     }
 
-    /** Korean month (optionally + day) term: digits followed by 월, optionally digits + 일. */
-    private val MONTH_TERM = Regex("""^\d{1,2}월(\d{1,2}일)?$""")
+    /** Month term at the start: "3월", "03월", "3월15일", "1월에" (particle). Group 1 = month number, group 2 = day. */
+    private val MONTH_TERM = Regex("""^(\d{1,2})월(?:(\d{1,2})일)?""")
+
+    /** Regex for a month term: not preceded by a digit, optional leading zero, same month (and day if given). Null if not a month term. */
+    fun monthPatternFor(term: String): Regex? {
+        val m = MONTH_TERM.find(term) ?: return null
+        val month = m.groupValues[1].trimStart('0').ifEmpty { "0" }
+        val day = m.groupValues[2]
+        val dayPart = if (day.isNotEmpty()) "\\s*0?${day.trimStart('0').ifEmpty { "0" }}일" else ""
+        return Regex("(?<!\\d)0?${month}월${dayPart}")
+    }
 
     private fun addPhoneVariants(term: String, ftsParts: MutableSet<String>, likeParts: MutableSet<String>) {
         if (!PHONE_WITH_SEP.matches(term) && !DIGITS_ONLY.matches(term)) return

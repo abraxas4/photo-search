@@ -158,7 +158,9 @@ class V1017FixesTest {
         val changed = TextNormalizer.applyToExisting(ctx, db, force = true)
         assertEquals(1, changed)
         val row = dao.getPhotoByUri("p_nfd")!!
-        assertEquals("(홍길동)", row.ocrText)
+        // v1.0.21: stored text is never rewritten by the backfill; the normalized form goes to searchText only.
+        assertEquals("（" + nfd + "）", row.ocrText)
+        assertTrue(row.searchText.contains("(홍길동)"))
         assertEquals(listOf("p_nfd"), repo.searchPhotosOnce("홍길동").map { it.contentUri })
     }
 

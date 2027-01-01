@@ -127,8 +127,10 @@ class V1020FixesTest {
         ctx.getSharedPreferences("indexing", Context.MODE_PRIVATE).edit().putInt("text_norm_backfill_version", 2).commit()
         TextNormalizer.applyToExisting(ctx, db)
         val row = pDao.getPhotoByUri("old")!!
-        assertEquals("LG 전자 3층", row.ocrText)
-        assertEquals("2024, March/3월, 2024-03, 2024년", row.dateTags)
+        // v1.0.21: stored text is kept as is (v1.0.20 rejoined it to "LG 전자 3층"); joined form is in searchText.
+        assertEquals("LG 전자 3 층", row.ocrText)
+        assertEquals("2024, March/3 월, 2024-03, 2024년", row.dateTags)
+        assertTrue(row.searchText.contains("3층"))
         assertEquals(setOf("old"), uris("3월"))
         assertEquals(setOf("old"), uris("2024년"))
         assertEquals(setOf("old"), uris("LG"))
@@ -150,7 +152,7 @@ class V1020FixesTest {
             val l = ArrayList<String>(); while (c.moveToNext()) l.add(c.getString(1)); l
         }
         assertTrue(cols.contains("searchText"))
-        assertEquals(10, db.openHelper.writableDatabase.version)
+        assertEquals(11, db.openHelper.writableDatabase.version)
         assertTrue(File("schemas/com.photosearch.data.PhotoDatabase/10.json").exists())
     }
 

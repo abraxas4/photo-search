@@ -174,6 +174,22 @@ class PhotoRepository(
             val unionMap = LinkedHashMap<String, PhotoEntity>()
             ftsRows.forEach { unionMap[it.contentUri] = it }
             likeRows.forEach { unionMap.putIfAbsent(it.contentUri, it) }
+            // v1.0.21: month terms - drop candidates whose text does not contain the month as a whole number
+            // (e.g. "1월에" must not match "11월"; "3월" matches "2024년3월15일" and "03월").
+            val mp = tg.monthPattern
+            if (mp != null) {
+                val before = unionMap.size
+                val kept = unionMap.values.filter { p ->
+                    mp.containsMatchIn(p.ocrText) || mp.containsMatchIn(p.locationTags) || mp.containsMatchIn(p.dateTags) ||
+                        mp.containsMatchIn(p.landmarkTags) || mp.containsMatchIn(p.personNames) || mp.containsMatchIn(p.phoneNumbers) ||
+                        mp.containsMatchIn(p.searchText)
+                }
+                if (kept.size != before) {
+                    AppLogger.i("PhotoRepository", "SEARCH_MONTH_FILTER: term='${tg.rawTerm}' pattern=/${mp.pattern}/ dropped ${before - kept.size} of $before candidates (other month numbers)")
+                    unionMap.clear()
+                    kept.forEach { unionMap[it.contentUri] = it }
+                }
+            }
             termLogs?.add("'${tg.rawTerm}'(fts=${ftsRows.size},like=${likeRows.size},union=${unionMap.size})")
 
             if (intersection == null) {

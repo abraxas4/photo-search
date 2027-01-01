@@ -836,6 +836,11 @@ class FaceIndex private constructor(private val context: Context) {
             cacheSubtract(c, f)
             dao.setFacePerson(f.id, plan.targetId)
             if (m.picked) dao.setConfirmed(f.id)
+            // v1.0.21: the user moved this face by hand, so a preserved (orphaned) face becomes evidence again.
+            if (m.picked && f.orphaned == 1) {
+                dao.clearFaceOrphaned(f.id)
+                AppLogger.i("FaceIndex", "FACE_ORPHAN_CLEARED_BY_MOVE: orphaned face ${f.id} moved by the user ${plan.sourceId} -> ${plan.targetId}; orphaned=0")
+            }
             if (f.aligned == 1 && (wasCounted || target.name != null || m.picked)) { inCache.add(f.id); c.add(plan.targetId, FaceClustering.fromBytes(f.embedding)) }
             if (m.picked) {
                 if (learnSource && learnReject(c, plan.sourceId, f, now)) learned++

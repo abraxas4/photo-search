@@ -52,8 +52,12 @@ object UpdateGuard {
         }
         val last = prefs.getInt(KEY_LAST_VERSION, -1)
         if (last == current) return
-        prefs.edit().putInt(KEY_LAST_VERSION, current).commit()
-        if (last > current) return
+        // v1.0.21: the new version is saved only AFTER the hold decision is written (v1.0.20 saved it first, so a kill
+        // in between made the next launch skip the check and resume an unfinished full re-index without asking).
+        if (last > current) {
+            prefs.edit().putInt(KEY_LAST_VERSION, current).commit()
+            return
+        }
         // Updated (or first launch of a version that records it). Hold only if a full re-index is unfinished.
         val target = IndexPrefs.targetGen(context)
         if (target <= 0) {
@@ -75,6 +79,8 @@ object UpdateGuard {
         } else {
             AppLogger.i("UpdateGuard", "UPDATE_CHECK: version $last -> $current, no unfinished full re-index")
         }
+        prefs.edit().putInt(KEY_LAST_VERSION, current).commit()
+        AppLogger.i("UpdateGuard", "UPDATE_VERSION_SAVED: version $current saved after the update check finished (hold=${isFullReindexHeld(context)})")
     }
 
     fun isFullReindexHeld(context: Context): Boolean =

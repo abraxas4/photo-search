@@ -51,6 +51,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     
     @Volatile private var repository: PhotoRepository? = null
+    /** v1.0.21: a loadPhotos() requested before the repository was ready (permission check can finish first). */
+    @Volatile private var loadPendingBeforeRepo = false
+    private val repoLock = Any()
     private val workManager = WorkManager.getInstance(application)
     
     init {
@@ -67,8 +70,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Initialize object detector - may fail on some devices
             val detectorInitialized = try {
                 objectDetector.initialize()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // v1.0.21: also Errors (e.g. native library missing) - otherwise init aborted before the repository
+                // was published and the photo list never loaded.
                 android.util.Log.w("MainViewModel", "Failed to initialize object detector", e)
+                com.photosearch.utils.AppLogger.w("MainViewModel", "OBJECT_DETECTOR_INIT_FAILED: ${e.javaClass.simpleName}: ${e.message}; tagging disabled, photo list still loads")
                 false
             }
             
@@ -152,6 +158,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             
+            // v1.0.21: publish the repository only after it is fully wired, then load the list.
+            // Before, loadPhotos() inside init ran while repository was still null and returned without loading.
+            val pending: Boolean
+            synchronized(repoLock) {
+                repository = repo
+                pending = loadPendingBeforeRepo
+                loadPendingBeforeRepo = false
+            }
+            com.photosearch.utils.AppLogger.i("MainViewModel", "MAIN_LIST_INITIAL_LOAD: repository ready; loading photo list (load requested before init finished=$pending)")
+            loadPhotos()
             repo
         } catch (e: Exception) {
             android.util.Log.e("MainViewModel", "Failed to initialize ViewModel", e)
@@ -286,7 +302,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var loadJob: kotlinx.coroutines.Job? = null
 
     private fun loadPhotos() {
-        val repo = repository ?: return
+        val repo: PhotoRepository? = synchronized(repoLock) {
+            val r = repository
+            if (r == null) loadPendingBeforeRepo = true
+            r
+        }
+        if (repo == null) {
+            com.photosearch.utils.AppLogger.i("MainViewModel", "MAIN_LIST_LOAD_DEFERRED: repository not ready yet; the list will be loaded as soon as initialization finishes")
+            return
+        }
         // One collector at a time (previously every query change added another collector that kept writing).
         loadJob?.cancel()
         loadJob = viewModelScope.launch {

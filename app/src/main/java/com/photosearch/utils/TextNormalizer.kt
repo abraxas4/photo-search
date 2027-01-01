@@ -22,7 +22,7 @@ object TextNormalizer {
      * Spaces that v1.0.19 inserted between a digit and Hangul are removed again (TEXT_DIGIT_HANGUL_REJOINED).
      * dateTags also get "<year>년" (DATE_YEAR_KO_BACKFILL).
      */
-    const val BACKFILL_VERSION = 3
+    const val BACKFILL_VERSION = 4
     private const val PREF = "text_norm_backfill_version"
     private val passLock = Mutex()
 
@@ -82,14 +82,31 @@ object TextNormalizer {
     private val digitSpaceHangul = Regex("(\\d) +(?=[\\uAC00-\\uD7A3\\u3131-\\u318E])")
 
     /**
-     * v1.0.20: removes spaces between digits and Hangul ("3 월" -> "3월", "2024 년" -> "2024년").
-     * Used to undo the v1.0.19 digit split in stored rows and to treat a typed "3 월" like "3월".
+     * Removes spaces between digits and Hangul ("3 월" -> "3월", "2024 제주" -> "2024제주").
+     * v1.0.21: used ONLY to build the derived, search-only photos.searchText. Never applied to stored/display
+     * columns (v1.0.20 applied it to stored OCR text and destroyed original spacing such as "02-123-4567 홍길동").
      */
     fun joinDigitHangul(text: String): String {
         if (text.isEmpty()) return text
-        // Only digit + space + Hangul: a Hangul + space + digit gap can be a real space ("전자 3층"),
-        // while v1.0.19's inserted gaps in dates/units are digit followed by Hangul ("3 월", "2024 년", "3 층").
         return digitSpaceHangul.replace(text, "$1")
+    }
+
+    private val digitHangulAttached = Regex("(\\d)(?=[\\uAC00-\\uD7A3\\u3131-\\u318E])")
+
+    /** v1.0.21: derived form with a space inserted between an attached digit and Hangul ("2024제주" -> "2024 제주"). Search-only. */
+    fun splitDigitHangul(text: String): String {
+        if (text.length < 2) return text
+        return digitHangulAttached.replace(text, "$1 ")
+    }
+
+    /** v1.0.21: query-side join only for a standalone date unit: "3 월" -> "3월", "2024 년" -> "2024년"; "2024 제주" stays spaced. */
+    private val queryDateUnitJoin = Regex("(\\d+) +(년|월|일)(?=\\s|$)")
+
+    fun joinDateUnitsInQuery(text: String): String {
+        if (text.isEmpty()) return text
+        val joined = queryDateUnitJoin.replace(text, "$1$2")
+        if (joined != text) AppLogger.d("TextNormalizer", "SEARCH_QUERY_DATE_UNIT_JOINED: '$text' -> '$joined' (only standalone 년/월/일 after a number)")
+        return joined
     }
 
     /** Normalizes stored/display text (NFC + punctuation cleanup, preserves newlines). v1.0.20: NO script split. */
@@ -103,10 +120,13 @@ object TextNormalizer {
         return horizontalSpaces.replace(sb.toString(), " ").trim()
     }
 
-    /** Normalizes a search query (NFC + punctuation cleanup + single spaces; "3 월" -> "3월"). */
+    /**
+     * Normalizes a search query (NFC + punctuation cleanup + single spaces).
+     * v1.0.21: "3 월" -> "3월" only when 년/월/일 stands alone; "2024 제주" stays two words (v1.0.20 glued it to "2024제주" -> 0 results).
+     */
     fun normalizeQuery(query: String): String {
         if (query.isBlank()) return ""
-        return joinDigitHangul(anyWhitespace.replace(normalize(query), " ").trim())
+        return joinDateUnitsInQuery(anyWhitespace.replace(normalize(query), " ").trim())
     }
 
     private val yearToken = Regex("(?<![0-9])((?:19|20)\\d{2})(?![0-9년])")
@@ -125,21 +145,37 @@ object TextNormalizer {
     /**
      * v1.0.20: search-only text for photos.searchText. For every column: the stored text plus, when a Latin<->Hangul
      * boundary exists, the split form, so both the attached token ("LG전자", "Tom아빠") and its parts ("LG", "전자") are indexed.
+     * v1.0.21: also the digit<->Hangul joined form ("2024 제주" -> "2024제주") and spaced form ("2024제주" -> "2024 제주"),
+     * so a spaced query and an unspaced query both find spaced and unspaced stored text. Derived only; sources untouched.
      */
     fun buildSearchText(ocrText: String, locationTags: String, landmarkTags: String, personNames: String, dateTags: String): String {
         val parts = ArrayList<String>()
         for (col in listOf(ocrText, locationTags, landmarkTags, personNames, dateTags)) {
             if (col.isBlank()) continue
             parts.add(col)
+            // v1.0.21: rows stored before normalization existed (NFD Hangul, full-width punctuation) are searchable
+            // through their normalized form in searchText; the stored column itself is not rewritten.
+            val norm = normalize(col)
+            if (norm.isNotBlank() && norm != col) parts.add(norm)
             val split = splitScriptBoundaries(col)
             if (split != col) parts.add(split)
+            for (base in listOf(col, split).distinct()) {
+                val joined = joinDigitHangul(base)
+                if (joined != base) parts.add(joined)
+                val spaced = splitDigitHangul(base)
+                if (spaced != base) parts.add(spaced)
+            }
         }
         return parts.joinToString(" ")
     }
 
     /**
      * One-time DB backfill for already indexed photos (no ML re-run; Room FTS4 triggers update photos_fts).
-     * v3: rejoin digit-Hangul spaces in stored columns, add "<year>년" to dateTags, rebuild searchText.
+     * v4 (v1.0.21): NEVER modifies stored/display columns (ocrText, locationTags, landmarkTags, personNames).
+     * Only dateTags may get the derived "<year>년" tag appended (same as v3). searchText is rebuilt from the stored columns,
+     * adding Latin<->Hangul split forms and digit<->Hangul joined/spaced forms.
+     * v1.0.20 (backfill v3) had rejoined digit-Hangul spaces in stored columns; that spacing cannot be recovered
+     * (TEXT_RAW_SPACING_NOT_RECOVERABLE). Phones that skipped v1.0.20 still have their original text.
      */
     suspend fun applyToExisting(
         context: Context,
@@ -149,32 +185,29 @@ object TextNormalizer {
         val prefs = context.getSharedPreferences("indexing", Context.MODE_PRIVATE)
         val done = prefs.getInt(PREF, 0)
         if (!force && done >= BACKFILL_VERSION) return@withLock 0
+        if (done >= 3) {
+            AppLogger.w("TextNormalizer", "TEXT_RAW_SPACING_NOT_RECOVERABLE: previous backfill v$done (v1.0.20) may have removed original digit-space-Hangul spacing from stored text; v$BACKFILL_VERSION does not modify stored text and rebuilds only searchText")
+        }
         val dao = db.photoDao()
         val rows = dao.getTextNormRows()
         var changed = 0
-        var rejoined = 0
         var yearAdded = 0
         var boundarySplit = 0
+        var digitHangulDerived = 0
         for (r in rows) {
-            val bOcr = normalize(r.ocrText); val bLoc = normalize(r.locationTags); val bLm = normalize(r.landmarkTags)
-            val bPerson = normalize(r.personNames); val bDate = normalize(r.dateTags)
-            val nOcr = joinDigitHangul(bOcr)
-            val nLoc = joinDigitHangul(bLoc)
-            val nLm = joinDigitHangul(bLm)
-            val nPerson = joinDigitHangul(bPerson)
-            val nDate0 = joinDigitHangul(bDate)
-            val nDate = withKoreanYear(nDate0)
-            if (nOcr != bOcr || nLoc != bLoc || nLm != bLm || nPerson != bPerson || nDate0 != bDate) rejoined++
-            if (nDate != nDate0) yearAdded++
-            val st = buildSearchText(nOcr, nLoc, nLm, nPerson, nDate)
-            val joinedAll = "$nOcr $nLoc $nLm $nPerson"
+            // Stored columns are kept exactly as they are (no normalize, no join).
+            val nDate = withKoreanYear(r.dateTags)
+            if (nDate != r.dateTags) yearAdded++
+            val st = buildSearchText(r.ocrText, r.locationTags, r.landmarkTags, r.personNames, nDate)
+            val joinedAll = "${r.ocrText} ${r.locationTags} ${r.landmarkTags} ${r.personNames} ${r.dateTags}"
             if (splitScriptBoundaries(joinedAll) != joinedAll) boundarySplit++
-            if (nOcr != r.ocrText || nLoc != r.locationTags || nLm != r.landmarkTags || nPerson != r.personNames || nDate != r.dateTags || st != r.searchText) {
-                dao.updateNormalizedText(r.contentUri, nOcr, nLoc, nLm, nPerson, nDate, st)
+            if (joinDigitHangul(joinedAll) != joinedAll || splitDigitHangul(joinedAll) != joinedAll) digitHangulDerived++
+            if (nDate != r.dateTags || st != r.searchText) {
+                dao.updateNormalizedText(r.contentUri, r.ocrText, r.locationTags, r.landmarkTags, r.personNames, nDate, st)
                 changed++
             }
         }
-        AppLogger.i("TextNormalizer", "TEXT_DIGIT_HANGUL_REJOINED: $rejoined of ${rows.size} existing photos had v1.0.19 digit-Hangul spaces removed from stored text (v$BACKFILL_VERSION)")
+        AppLogger.i("TextNormalizer", "TEXT_STORED_KEPT_ORIGINAL: stored OCR/location/landmark/person text of ${rows.size} photos left unchanged; digit-Hangul joined/spaced forms written only to searchText ($digitHangulDerived photos have digit-Hangul boundaries) (v$BACKFILL_VERSION)")
         AppLogger.i("TextNormalizer", "DATE_YEAR_KO_BACKFILL: $yearAdded of ${rows.size} existing photos got '<year>년' added to dateTags (v$BACKFILL_VERSION, no ML re-run)")
         AppLogger.i("TextNormalizer", "TEXT_SCRIPT_BOUNDARY_BACKFILL: $boundarySplit of ${rows.size} existing photos have Latin/Hangul boundaries; split form written to search-only searchText, original kept for display (v$BACKFILL_VERSION)")
         prefs.edit().putInt(PREF, BACKFILL_VERSION).apply()

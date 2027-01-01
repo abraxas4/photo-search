@@ -223,7 +223,7 @@ object DbBackup {
     }
 
     /** Current DB schema version (Room). Backups with a higher user_version cannot be opened by this app. */
-    const val CURRENT_DB_VERSION = 10
+    const val CURRENT_DB_VERSION = 11
 
     /**
      * v1.0.19: cancels the unique indexing work and blocks until no work with that name is RUNNING/ENQUEUED/BLOCKED.
@@ -350,7 +350,12 @@ object DbBackup {
             result = restoreLocked(context, backupFile, dbName)
         } finally {
             // Unlock first, then re-subscribe screens (only if the old instance was closed).
-            if (PhotoDatabase.isRestoreInProgress) PhotoDatabase.endRestore(notifyScreens = restoreClosed)
+            if (PhotoDatabase.isRestoreInProgress) {
+                // v1.0.21: open the restored DB (migration + pre-migration backup) here on the restore thread,
+                // before unlocking and notifying screens, so the main thread never opens/migrates it.
+                if (restoreClosed) PhotoDatabase.openAfterRestore(context)
+                PhotoDatabase.endRestore(notifyScreens = restoreClosed)
+            }
             restoreMutex.unlock()
         }
         return result

@@ -238,6 +238,10 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     var showLegacy by remember { mutableStateOf(false) }
     var legacyList by remember { mutableStateOf<List<FaceIndex.LegacyConfirmedFace>>(emptyList()) }
     var legacyRefresh by remember { mutableStateOf(0) }
+    // v1.0.21: move / remove a legacy confirmed face directly from the re-check dialog
+    var legacyMove by remember { mutableStateOf<FaceIndex.LegacyConfirmedFace?>(null) }
+    var legacyMovePlan by remember { mutableStateOf<FaceIndex.MovePlan?>(null) }
+    var legacyRemovePlan by remember { mutableStateOf<FaceIndex.RemovePlan?>(null) }
     LaunchedEffect(people, legacyRefresh) { anchorCounts = vm.anchorCounts() }
     var backupsRefreshKey by remember { mutableStateOf(0) }
     var confirmRestore by remember { mutableStateOf<java.io.File?>(null) }
@@ -479,18 +483,100 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FaceThumb(lf.faceId, vm, 48.dp)
                                 Text((lf.personName ?: "이름 없음") + if (lf.orphaned) " (다시 검출 안 됨)" else "", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                TextButton(onClick = {
-                                    vm.confirmFace(lf.faceId) {
-                                        legacyList = legacyList.filter { it.faceId != lf.faceId }
-                                        legacyRefresh++
+                                Column(horizontalAlignment = Alignment.End) {
+                                    TextButton(onClick = {
+                                        vm.confirmFace(lf.faceId) {
+                                            legacyList = legacyList.filter { it.faceId != lf.faceId }
+                                            legacyRefresh++
+                                        }
+                                    }) { Text("본인 맞음") }
+                                    Row {
+                                        TextButton(onClick = { legacyMove = lf }) { Text("옮기기") }
+                                        TextButton(onClick = {
+                                            scope.launch { legacyRemovePlan = vm.planRemove(lf.faceId) }
+                                        }) { Text("빼기") }
                                     }
-                                }) { Text("본인 맞음") }
+                                }
                             }
                         }
                     }
                 }
             },
             confirmButton = { TextButton(onClick = { showLegacy = false }) { Text("닫기") } }
+        )
+    }
+
+    legacyMove?.let { lf ->
+        val targets = remember(people, lf.personId) { PeoplePicker.moveTargets(people, lf.personId) }
+        AlertDialog(
+            onDismissRequest = { legacyMove = null },
+            icon = { FaceThumb(lf.faceId, vm, 72.dp) },
+            title = { Text("누구로 옮길까요?") },
+            text = {
+                if (targets.isEmpty()) Text("옮길 다른 사람이 없어요.", style = MaterialTheme.typography.bodySmall)
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(targets, key = { it.id }) { t ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                legacyMove = null
+                                scope.launch { legacyMovePlan = vm.planMove(lf.faceId, t.id) }
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FaceThumb(t.coverFaceId, vm, 40.dp)
+                            Text("${t.name ?: "이름 없음"} · 사진 ${t.photoCount}장")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { legacyMove = null }) { Text("취소") } }
+        )
+    }
+
+    legacyMovePlan?.let { mp ->
+        val along = mp.moves.count { !it.picked }
+        AlertDialog(
+            onDismissRequest = { legacyMovePlan = null },
+            title = { Text("이 얼굴을 옮길까요?") },
+            text = { Text(if (along > 0) "고른 얼굴과 함께 닮은 얼굴 ${along}개도 같이 옮겨져요. 고른 얼굴만 옮길 수도 있어요." else "고른 얼굴을 옮기고 '본인 맞음'으로 저장해요.") },
+            confirmButton = {
+                Row {
+                    if (along > 0) TextButton(onClick = {
+                        legacyMovePlan = null
+                        vm.applyMove(mp.copy(moves = mp.moves.filter { it.picked }), emptySet()) {
+                            scope.launch { legacyList = vm.legacyFaces(); legacyRefresh++ }
+                            notify("고른 얼굴만 옮겼어요")
+                        }
+                    }) { Text("이것만") }
+                    TextButton(onClick = {
+                        legacyMovePlan = null
+                        vm.applyMove(mp, emptySet()) {
+                            scope.launch { legacyList = vm.legacyFaces(); legacyRefresh++ }
+                            notify("옮겼어요")
+                        }
+                    }) { Text(if (along > 0) "${along + 1}개 옮기기" else "옮기기") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { legacyMovePlan = null }) { Text("취소") } }
+        )
+    }
+
+    legacyRemovePlan?.let { rp ->
+        AlertDialog(
+            onDismissRequest = { legacyRemovePlan = null },
+            title = { Text("이 얼굴을 뺄까요?") },
+            text = { Text("이 얼굴만 이 사람에서 빼서 따로 '이름 없음' 사람으로 떼어내요.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    legacyRemovePlan = null
+                    vm.applyRemove(rp.copy(removes = rp.removes.filter { it.picked }), emptySet()) {
+                        scope.launch { legacyList = vm.legacyFaces(); legacyRefresh++ }
+                        notify("뺐어요")
+                    }
+                }) { Text("빼기") }
+            },
+            dismissButton = { TextButton(onClick = { legacyRemovePlan = null }) { Text("취소") } }
         )
     }
 
