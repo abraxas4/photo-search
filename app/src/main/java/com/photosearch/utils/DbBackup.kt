@@ -1,7 +1,10 @@
 package com.photosearch.utils
 
 import android.content.Context
+import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.photosearch.data.PhotoDatabase
 import java.io.File
 import java.text.SimpleDateFormat
@@ -9,80 +12,305 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * v1.0.16: App-private Room DB backups before migrations and face reclassify steps.
- * Logs FACE_DB_BACKUP on every backup attempt.
+ * v1.0.17: WAL-safe Room DB backups using VACUUM INTO, non-deleting corruption handler,
+ * post-backup integrity verification (quick_check + user_version + face count), and restore support.
+ * Logs FACE_DB_BACKUP / FACE_DB_BACKUP_FAILED / FACE_DB_CORRUPTION_DETECTED / FACE_DB_RESTORE.
  */
 object DbBackup {
-    private const val DB_NAME = "photo_search.db"
-    private const val BACKUP_DIR = "db_backups"
+    const val DB_NAME = "photo_search.db"
+    const val BACKUP_DIR = "db_backups"
+
+    sealed class BackupResult {
+        object NotNeeded : BackupResult()
+        data class Success(val file: File, val userVersion: Int, val faceCount: Int) : BackupResult()
+        data class Failed(val reason: String) : BackupResult()
+    }
+
+    /**
+     * Never deletes the database file if SQLite reports corruption (Android's DefaultDatabaseErrorHandler
+     * would silently unlink the user's DB).
+     */
+    val NON_DELETING_ERROR_HANDLER = DatabaseErrorHandler { dbObj ->
+        AppLogger.e("DbBackup", "FACE_DB_CORRUPTION_DETECTED: SQLite reported corruption on ${dbObj.path} — refusing to delete original DB")
+    }
 
     private fun timestamp(): String =
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+
+    private fun sqlQuote(path: String): String = "'" + path.replace("'", "''") + "'"
 
     /**
-     * Checks existing DB user_version before Room opens it; if lower than [targetVersion],
-     * copies the database file (and any WAL/SHM sidecars) into filesDir/db_backups.
+     * Checks existing DB user_version before Room opens it; if in 1 until [targetVersion],
+     * creates a verified WAL-safe backup via VACUUM INTO.
+     * Version 0 (empty/uninitialized DB) and >= targetVersion return [BackupResult.NotNeeded].
      */
-    fun backupBeforeMigrationIfNeeded(context: Context, targetVersion: Int): File? {
-        val dbFile = context.getDatabasePath(DB_NAME)
-        if (!dbFile.exists() || dbFile.length() == 0L) return null
-        val currentVersion = readUserVersion(dbFile)
-        if (currentVersion <= 0 || currentVersion >= targetVersion) return null
-        return copyDbFiles(context, dbFile, "pre_migration_v${currentVersion}_to_v$targetVersion")
-    }
+    fun backupBeforeMigrationIfNeeded(
+        context: Context,
+        targetVersion: Int,
+        dbName: String = DB_NAME
+    ): BackupResult {
+        val dbFile = context.getDatabasePath(dbName)
+        if (!dbFile.exists() || dbFile.length() == 0L) return BackupResult.NotNeeded
 
-    /**
-     * Checkpoints WAL on an open [PhotoDatabase] and copies it to filesDir/db_backups.
-     */
-    fun backupOpenDatabase(context: Context, db: PhotoDatabase, reason: String): File? {
-        val dbFile = context.getDatabasePath(DB_NAME)
-        if (!dbFile.exists()) {
-            AppLogger.w("DbBackup", "FACE_DB_BACKUP: skipped (db file does not exist) reason=$reason")
-            return null
-        }
-        try {
-            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").use { c ->
-                c.moveToFirst()
-            }
+        val meta = try {
+            readDbMetadata(dbFile)
         } catch (e: Exception) {
-            AppLogger.w("DbBackup", "FACE_DB_BACKUP: WAL checkpoint warning for $reason: ${e.message}")
+            val msg = "could not inspect DB before migration: ${e.javaClass.simpleName}: ${e.message}"
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_FAILED: $msg", e)
+            return BackupResult.Failed(msg)
         }
-        return copyDbFiles(context, dbFile, reason)
-    }
 
-    private fun readUserVersion(dbFile: File): Int = try {
-        SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { sdb ->
-            sdb.rawQuery("PRAGMA user_version", null).use { c ->
-                if (c.moveToFirst()) c.getInt(0) else 0
-            }
+        if (meta.userVersion <= 0 || meta.userVersion >= targetVersion) {
+            return BackupResult.NotNeeded
         }
-    } catch (e: Exception) {
-        AppLogger.w("DbBackup", "FACE_DB_BACKUP: could not read user_version: ${e.message}")
-        0
-    }
 
-    private fun copyDbFiles(context: Context, dbFile: File, reason: String): File? {
+        val reason = "pre_migration_v${meta.userVersion}_to_v$targetVersion"
         return try {
-            val dir = File(context.filesDir, BACKUP_DIR)
-            if (!dir.exists()) dir.mkdirs()
-            val safeReason = reason.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-            val baseName = "photo_search_${safeReason}_${timestamp()}.db"
-            val dest = File(dir, baseName)
-            dbFile.copyTo(dest, overwrite = true)
-            for (suffix in listOf("-wal", "-shm")) {
-                val sidecar = File(dbFile.path + suffix)
-                if (sidecar.exists() && sidecar.length() > 0L) {
-                    sidecar.copyTo(File(dir, baseName + suffix), overwrite = true)
+            val dest = prepareDestFile(context, reason)
+            var usedFallback = false
+            SQLiteDatabase.openDatabase(
+                dbFile.path,
+                null,
+                SQLiteDatabase.OPEN_READWRITE,
+                NON_DELETING_ERROR_HANDLER
+            ).use { sdb ->
+                try {
+                    sdb.execSQL("VACUUM INTO " + sqlQuote(dest.absolutePath))
+                } catch (e: SQLiteException) {
+                    if (isVacuumIntoUnsupported(e)) {
+                        usedFallback = true
+                        checkpointAndCopy(sdb, dbFile, dest)
+                    } else {
+                        throw e
+                    }
                 }
             }
-            AppLogger.i(
-                "DbBackup",
-                "FACE_DB_BACKUP: backed up $DB_NAME (${dest.length()} bytes) to ${dest.name} (reason=$reason)"
-            )
-            dest
+            verifyAndFinalize(dest, meta.userVersion, meta.faceCount, reason, usedFallback)
         } catch (e: Exception) {
-            AppLogger.e("DbBackup", "FACE_DB_BACKUP: failed for reason=$reason", e)
-            null
+            val msg = "pre-migration backup failed ($reason): ${e.javaClass.simpleName}: ${e.message}"
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_FAILED: $msg", e)
+            BackupResult.Failed(msg)
+        }
+    }
+
+    /**
+     * Creates a verified WAL-safe backup of an open [PhotoDatabase] using VACUUM INTO.
+     */
+    fun backupOpenDatabase(
+        context: Context,
+        db: PhotoDatabase,
+        reason: String
+    ): BackupResult {
+        val sdb = db.openHelper.writableDatabase
+        return backupOpenSupportDb(context, sdb, context.getDatabasePath(DB_NAME), reason)
+    }
+
+    fun backupOpenSupportDb(
+        context: Context,
+        sdb: SupportSQLiteDatabase,
+        sourceFile: File?,
+        reason: String
+    ): BackupResult {
+        return try {
+            val userVersion = sdb.query("PRAGMA user_version").use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            if (userVersion <= 0) {
+                return BackupResult.NotNeeded
+            }
+            val faceCount = countFacesSupport(sdb)
+            val dest = prepareDestFile(context, reason)
+            var usedFallback = false
+            try {
+                sdb.execSQL("VACUUM INTO " + sqlQuote(dest.absolutePath))
+            } catch (e: SQLiteException) {
+                if (isVacuumIntoUnsupported(e) && sourceFile != null && sourceFile.exists()) {
+                    usedFallback = true
+                    checkpointAndCopySupport(sdb, sourceFile, dest)
+                } else {
+                    throw e
+                }
+            }
+            verifyAndFinalize(dest, userVersion, faceCount, reason, usedFallback)
+        } catch (e: Exception) {
+            val msg = "open DB backup failed ($reason): ${e.javaClass.simpleName}: ${e.message}"
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_FAILED: $msg", e)
+            BackupResult.Failed(msg)
+        }
+    }
+
+    fun listBackups(context: Context): List<File> {
+        val dir = File(context.filesDir, BACKUP_DIR)
+        if (!dir.exists()) return emptyList()
+        return dir.listFiles { f -> f.isFile && f.name.endsWith(".db") }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+
+    /**
+     * Restores a verified backup file over the live database.
+     * Validates quick_check on [backupFile] before touching the live DB, closes Room,
+     * saves a safety copy of the current DB, replaces the DB and deletes stale WAL/SHM sidecars.
+     */
+    fun restoreBackup(context: Context, backupFile: File, dbName: String = DB_NAME): Boolean {
+        if (!backupFile.exists() || backupFile.length() == 0L) {
+            AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: backup file missing or empty: ${backupFile.absolutePath}")
+            return false
+        }
+        val check = verifyBackupFile(backupFile, expectedVersion = null, expectedFaceCount = null)
+        if (check != null) {
+            AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: backup failed integrity check: $check")
+            return false
+        }
+        return try {
+            PhotoDatabase.closeInstance()
+            val liveFile = context.getDatabasePath(dbName)
+            liveFile.parentFile?.mkdirs()
+            if (liveFile.exists() && liveFile.length() > 0L) {
+                val safety = prepareDestFile(context, "pre_restore_safety")
+                try {
+                    SQLiteDatabase.openDatabase(
+                        liveFile.path, null, SQLiteDatabase.OPEN_READWRITE, NON_DELETING_ERROR_HANDLER
+                    ).use { sdb ->
+                        sdb.execSQL("VACUUM INTO " + sqlQuote(safety.absolutePath))
+                    }
+                } catch (_: Exception) {
+                    liveFile.copyTo(safety, overwrite = true)
+                }
+            }
+            backupFile.copyTo(liveFile, overwrite = true)
+            File(liveFile.path + "-wal").delete()
+            File(liveFile.path + "-shm").delete()
+            val postCheck = verifyBackupFile(liveFile, expectedVersion = null, expectedFaceCount = null)
+            if (postCheck != null) {
+                AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: restored DB failed integrity check: $postCheck")
+                return false
+            }
+            AppLogger.i("DbBackup", "FACE_DB_RESTORE: restored ${backupFile.name} (${liveFile.length()} bytes) to $dbName")
+            true
+        } catch (e: Exception) {
+            AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: ${e.javaClass.simpleName}: ${e.message}", e)
+            false
+        }
+    }
+
+    private data class DbMeta(val userVersion: Int, val faceCount: Int)
+
+    private fun readDbMetadata(dbFile: File): DbMeta {
+        return SQLiteDatabase.openDatabase(
+            dbFile.path,
+            null,
+            SQLiteDatabase.OPEN_READONLY,
+            NON_DELETING_ERROR_HANDLER
+        ).use { sdb ->
+            val ver = sdb.rawQuery("PRAGMA user_version", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            val faces = countFacesAndroid(sdb)
+            DbMeta(ver, faces)
+        }
+    }
+
+    private fun countFacesAndroid(sdb: SQLiteDatabase): Int {
+        val hasFaces = sdb.rawQuery(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='faces'", null
+        ).use { c -> c.moveToFirst() && c.getInt(0) > 0 }
+        if (!hasFaces) return -1
+        return sdb.rawQuery("SELECT COUNT(*) FROM faces", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    private fun countFacesSupport(sdb: SupportSQLiteDatabase): Int {
+        val hasFaces = sdb.query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='faces'"
+        ).use { c -> c.moveToFirst() && c.getInt(0) > 0 }
+        if (!hasFaces) return -1
+        return sdb.query("SELECT COUNT(*) FROM faces").use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    private fun isVacuumIntoUnsupported(e: SQLiteException): Boolean {
+        val m = e.message?.lowercase(Locale.US) ?: return false
+        return m.contains("syntax error") && m.contains("into")
+    }
+
+    private fun checkpointAndCopy(sdb: SQLiteDatabase, src: File, dest: File) {
+        val busy = sdb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 1
+        }
+        if (busy != 0) throw IllegalStateException("WAL checkpoint busy (busy=$busy); refusing unsafe raw copy")
+        src.copyTo(dest, overwrite = true)
+    }
+
+    private fun checkpointAndCopySupport(sdb: SupportSQLiteDatabase, src: File, dest: File) {
+        val busy = sdb.query("PRAGMA wal_checkpoint(TRUNCATE)").use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 1
+        }
+        if (busy != 0) throw IllegalStateException("WAL checkpoint busy (busy=$busy); refusing unsafe raw copy")
+        src.copyTo(dest, overwrite = true)
+    }
+
+    private fun prepareDestFile(context: Context, reason: String): File {
+        val dir = File(context.filesDir, BACKUP_DIR)
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("Could not create backup directory: ${dir.absolutePath}")
+        }
+        val safeReason = reason.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+        return File(dir, "photo_search_${safeReason}_${timestamp()}.db")
+    }
+
+    private fun verifyAndFinalize(
+        dest: File,
+        expectedVersion: Int,
+        expectedFaceCount: Int,
+        reason: String,
+        usedFallback: Boolean
+    ): BackupResult {
+        val err = verifyBackupFile(dest, expectedVersion, expectedFaceCount)
+        if (err != null) {
+            dest.delete()
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_FAILED: verification failed for ${dest.name} ($reason): $err")
+            return BackupResult.Failed("verification failed: $err")
+        }
+        val mode = if (usedFallback) "wal_checkpoint_truncate" else "VACUUM_INTO"
+        AppLogger.i(
+            "DbBackup",
+            "FACE_DB_BACKUP: backed up $DB_NAME (${dest.length()} bytes) to ${dest.name} " +
+                "(reason=$reason, mode=$mode, user_version=$expectedVersion, faces=$expectedFaceCount, quick_check=ok)"
+        )
+        return BackupResult.Success(dest, expectedVersion, expectedFaceCount)
+    }
+
+    /** Returns null if OK, or an error description if verification failed. */
+    fun verifyBackupFile(file: File, expectedVersion: Int?, expectedFaceCount: Int?): String? {
+        if (!file.exists() || file.length() == 0L) return "file missing or empty"
+        return try {
+            SQLiteDatabase.openDatabase(
+                file.path,
+                null,
+                SQLiteDatabase.OPEN_READONLY,
+                NON_DELETING_ERROR_HANDLER
+            ).use { sdb ->
+                val qc = sdb.rawQuery("PRAGMA quick_check", null).use { c ->
+                    if (c.moveToFirst()) c.getString(0) else ""
+                }
+                if (!qc.equals("ok", ignoreCase = true)) return "quick_check=$qc"
+                if (expectedVersion != null) {
+                    val v = sdb.rawQuery("PRAGMA user_version", null).use { c ->
+                        if (c.moveToFirst()) c.getInt(0) else -1
+                    }
+                    if (v != expectedVersion) return "user_version mismatch: got $v expected $expectedVersion"
+                }
+                if (expectedFaceCount != null && expectedFaceCount >= 0) {
+                    val fc = countFacesAndroid(sdb)
+                    if (fc != expectedFaceCount) return "face count mismatch: got $fc expected $expectedFaceCount"
+                }
+                null
+            }
+        } catch (e: Exception) {
+            "open/check error: ${e.javaClass.simpleName}: ${e.message}"
         }
     }
 }

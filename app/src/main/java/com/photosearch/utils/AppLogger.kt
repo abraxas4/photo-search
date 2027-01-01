@@ -81,10 +81,18 @@ object AppLogger {
     private fun trimLogFile(file: File) {
         try {
             val lines = file.readLines()
-            // Keep last 50% of lines
-            val keepLines = lines.takeLast(lines.size / 2)
+            val keepCount = lines.size / 2
+            val droppedCount = lines.size - keepCount
+            val droppedLines = lines.take(droppedCount)
+            val tsRegex = Regex("""^(\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})""")
+            val firstTs = droppedLines.firstNotNullOfOrNull { tsRegex.find(it)?.groupValues?.get(1) } ?: "unknown"
+            val lastTs = droppedLines.asReversed().firstNotNullOfOrNull { tsRegex.find(it)?.groupValues?.get(1) } ?: "unknown"
+            val keepLines = lines.takeLast(keepCount)
             file.writeText(keepLines.joinToString("\n") + "\n")
-            i("AppLogger", "Trimmed log file from ${lines.size} to ${keepLines.size} lines")
+            val ts = dateFormat.format(Date())
+            val msg = "LOG_TRIMMED: dropped=$droppedCount lines ($firstTs..$lastTs), kept=${keepLines.size} (was ${lines.size})"
+            Log.i("AppLogger", msg)
+            file.appendText("$ts I/AppLogger: $msg\n")
         } catch (e: Exception) {
             Log.e("AppLogger", "Failed to trim log file", e)
         }

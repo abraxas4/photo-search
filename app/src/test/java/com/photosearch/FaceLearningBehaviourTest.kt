@@ -225,9 +225,9 @@ class FaceLearningBehaviourTest {
         face("m0", around(M), munjun, confirmed = 0)
         face("m1", around(M), munjun, confirmed = 1)
         IndexPrefs.requestFullReindex(ctx, 0)
-        // v1.0.16: 0.98 keep-existing-label rule removed -> unconfirmed face with different embedding is re-matched
+        // v1.0.17: reindex must NOT silently move unconfirmed faces without preview (deferred to Reclassify preview)
         fi.assignFaces("m0", listOf(detected(unit())))
-        assertNotEquals(munjun, faces.getFacesForPhoto("m0").single().personId)
+        assertEquals(munjun, faces.getFacesForPhoto("m0").single().personId)
         // User-confirmed face still keeps its person
         fi.assignFaces("m1", listOf(detected(unit())))
         assertEquals(munjun, faces.getFacesForPhoto("m1").single().personId)

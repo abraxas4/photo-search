@@ -85,19 +85,17 @@ class FaceIndexBehaviourTest {
 
         IndexPrefs.requestFullReindex(ctx, 0)                 // Index Now -> gen 1
 
-        // re-detected wrong face (same embedding) now goes to 동휘 (closer), not back to 문준
+        // v1.0.17: reindex does NOT silently move unconfirmed faces between persons without preview
         fi.assignFaces("w0", listOf(DetectedFace(.1f, .1f, .4f, .4f, wrong[0], true)))
-        assertEquals(dongwi, faces.getFacesForPhoto("w0").single().personId)
+        assertEquals(munjun, faces.getFacesForPhoto("w0").single().personId)
         // a real 문준 face stays 문준
         fi.assignFaces("m0", listOf(DetectedFace(.1f, .1f, .4f, .4f, mFaces[0], true)))
         assertEquals(munjun, faces.getFacesForPhoto("m0").single().personId)
-        // old unnamed cluster is not used as evidence: the face starts a fresh cluster, the next one joins it
+        // existing unnamed cluster faces also stay put during reindex (no silent move without preview)
         fi.assignFaces("x0", listOf(DetectedFace(.1f, .1f, .4f, .4f, x0, true)))
-        val fresh = faces.getFacesForPhoto("x0").single().personId
-        assertNotEquals(unnamed, fresh)
+        assertEquals(unnamed, faces.getFacesForPhoto("x0").single().personId)
         fi.assignFaces("x1", listOf(DetectedFace(.1f, .1f, .4f, .4f, x1, true)))
-        assertEquals(fresh, faces.getFacesForPhoto("x1").single().personId)
-        assertEquals(null, faces.getPerson(unnamed))          // old unnamed cluster emptied and removed
+        assertEquals(unnamed, faces.getFacesForPhoto("x1").single().personId)
         assertEquals("문준", faces.getPerson(munjun)!!.name)   // names survive
         assertEquals("동휘", faces.getPerson(dongwi)!!.name)
     }

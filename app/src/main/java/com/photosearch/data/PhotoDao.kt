@@ -46,6 +46,14 @@ interface PhotoDao {
     @Query("""
         SELECT p.* FROM photos p
         JOIN photos_fts fts ON p.rowid = fts.rowid
+        WHERE photos_fts MATCH :query
+        ORDER BY p.indexedAt DESC
+    """)
+    suspend fun searchPhotosFtsOnce(query: String): List<PhotoEntity>
+
+    @Query("""
+        SELECT p.* FROM photos p
+        JOIN photos_fts fts ON p.rowid = fts.rowid
         WHERE p.isBusinessCard = 1 AND photos_fts MATCH :query
         ORDER BY p.indexedAt DESC
     """)
@@ -96,6 +104,15 @@ interface PhotoDao {
 
     @Query("UPDATE photos SET locationTags = :tags WHERE contentUri = :uri")
     suspend fun updateLocationTags(uri: String, tags: String)
+
+    /** v1.0.17: one-time NFC + punctuation normalization backfill for existing rows (Room FTS triggers update photos_fts). */
+    @Query("SELECT contentUri, ocrText, locationTags, landmarkTags FROM photos")
+    suspend fun getTextNormRows(): List<TextNormRow>
+
+    @Query("UPDATE photos SET ocrText = :ocrText, locationTags = :locationTags, landmarkTags = :landmarkTags WHERE contentUri = :uri")
+    suspend fun updateNormalizedText(uri: String, ocrText: String, locationTags: String, landmarkTags: String)
 }
 
 data class LocationRow(val contentUri: String, val locationTags: String, val latitude: Double?, val longitude: Double?)
+
+data class TextNormRow(val contentUri: String, val ocrText: String, val locationTags: String, val landmarkTags: String)

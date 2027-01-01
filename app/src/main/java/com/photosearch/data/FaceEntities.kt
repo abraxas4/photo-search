@@ -69,7 +69,7 @@ data class FaceRejectEntity(
  */
 @Entity(
     tableName = "face_assignments",
-    indices = [Index(value = ["faceId"]), Index(value = ["personId"])]
+    indices = [Index(value = ["faceId"]), Index(value = ["personId"]), Index(value = ["photoUri"])]
 )
 data class FaceAssignmentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -80,7 +80,13 @@ data class FaceAssignmentEntity(
     val bestSim: Float? = null,
     val secondBestSim: Float? = null,
     val secondBestPersonId: Long? = null,
-    val createdAt: Long
+    val createdAt: Long,
+    /** v1.0.17: photoUri + bbox so provenance survives faceId changes across reindex. */
+    @ColumnInfo(defaultValue = "") val photoUri: String = "",
+    val boxLeft: Float? = null,
+    val boxTop: Float? = null,
+    val boxRight: Float? = null,
+    val boxBottom: Float? = null
 )
 
 /** People screen row. */

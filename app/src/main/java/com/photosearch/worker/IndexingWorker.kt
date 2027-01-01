@@ -44,6 +44,9 @@ class IndexingWorker(
             try { com.photosearch.location.PlaceAliases.applyToExisting(applicationContext) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { com.photosearch.utils.AppLogger.e("IndexingWorker", "PLACE_ALIAS_ERROR: ${e.javaClass.simpleName}: ${e.message}", e) }
+            try { com.photosearch.utils.TextNormalizer.applyToExisting(applicationContext) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { com.photosearch.utils.AppLogger.e("IndexingWorker", "TEXT_NORM_ERROR: ${e.javaClass.simpleName}: ${e.message}", e) }
             // Check battery before starting
             val batteryStatus = com.photosearch.utils.BatteryUtils.getBatteryStatus(applicationContext)
             com.photosearch.utils.AppLogger.i("IndexingWorker", "Battery: ${batteryStatus.batteryPercent}%, charging: ${batteryStatus.isCharging}")

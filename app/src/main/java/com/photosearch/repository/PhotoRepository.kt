@@ -70,12 +70,35 @@ class PhotoRepository(
 
     suspend fun maxIndexGen(): Int = withContext(Dispatchers.IO) { photoDao.getMaxIndexGen() ?: 0 }
     
+    private suspend fun getKnownPersonNamesSafe(): Set<String> = try {
+        com.photosearch.data.PhotoDatabase.getInstance(context).faceDao().getAllNamedPersonNames().toHashSet()
+    } catch (_: Exception) {
+        emptySet()
+    }
+
     fun searchPhotos(query: String): Flow<List<PhotoEntity>> {
         if (query.isBlank()) return photoDao.getAllPhotos()
-        val plan = SearchQueryBuilder.build(query)
-        if (plan.ftsQuery == null && !plan.isBusinessCardQuery) {
+        // Re-runs whenever photos table changes (Room invalidation tracker triggers getIndexedCount()).
+        return photoDao.getIndexedCount().map {
+            searchPhotosOnce(query)
+        }.flowOn(Dispatchers.IO)
+    }
+
+    /**
+     * v1.0.17: Per-term (FTS union LIKE), then AND-intersect across terms in Kotlin.
+     * Eliminates FTS3/4 parenthesis/AND syntax issues and ensures compound Korean words
+     * (e.g. 해운대해수욕장) are never missed when FTS returns partial results.
+     */
+    suspend fun searchPhotosOnce(
+        query: String,
+        knownPersonNames: Set<String>? = null
+    ): List<PhotoEntity> {
+        if (query.isBlank()) return emptyList()
+        val personNames = knownPersonNames ?: getKnownPersonNamesSafe()
+        val plan = SearchQueryBuilder.build(query, personNames)
+        if (plan.termGroups.isEmpty() && !plan.isBusinessCardQuery) {
             AppLogger.i("PhotoRepository", "SEARCH_NO_RESULT: raw='$query' (no searchable tokens)")
-            return flowOf(emptyList())
+            return emptyList()
         }
         if (plan.wasExpanded) {
             AppLogger.i(
@@ -83,65 +106,92 @@ class PhotoRepository(
                 "SEARCH_QUERY_EXPANDED: raw='$query' -> fts='${plan.ftsQuery}' (businessCard=${plan.isBusinessCardQuery})"
             )
         }
-        val baseFlow: Flow<List<PhotoEntity>> = when {
-            plan.ftsQuery != null -> photoDao.searchPhotos(plan.ftsQuery)
-            else -> photoDao.getBusinessCards()
+
+        val termLogs = ArrayList<String>()
+        val fullMatched = intersectTermGroups(plan.termGroups, termLogs)
+        val merged = LinkedHashMap<String, PhotoEntity>()
+        fullMatched.forEach { merged[it.contentUri] = it }
+
+        if (plan.isBusinessCardQuery) {
+            val bcAll = photoDao.getBusinessCardsOnce()
+            val bcMatched = if (plan.remainingTermGroups.isEmpty()) {
+                bcAll
+            } else {
+                val remUris = intersectTermGroups(plan.remainingTermGroups, null).map { it.contentUri }.toHashSet()
+                bcAll.filter { it.contentUri in remUris }
+            }
+            bcMatched.forEach { merged.putIfAbsent(it.contentUri, it) }
+            termLogs.add("bc=${bcMatched.size}")
         }
-        return baseFlow.map { ftsRows ->
-            val merged = LinkedHashMap<String, PhotoEntity>()
-            ftsRows.forEach { merged[it.contentUri] = it }
 
-            if (plan.isBusinessCardQuery) {
-                val bcRows = when {
-                    plan.businessCardRemainingFts == null -> photoDao.getBusinessCardsOnce()
-                    else -> {
-                        val ftsBc = try {
-                            photoDao.searchBusinessCardsFtsOnce(plan.businessCardRemainingFts)
-                        } catch (e: Exception) {
-                            AppLogger.w("PhotoRepository", "SEARCH_FTS_FALLBACK: ${e.message}")
-                            emptyList()
-                        }
-                        if (ftsBc.isNotEmpty()) ftsBc
-                        else runLikeSearch(plan.businessCardRemainingLikeGroups, businessCardOnly = true)
-                    }
-                }
-                bcRows.forEach { merged.putIfAbsent(it.contentUri, it) }
-            }
-
-            if (merged.isEmpty() && plan.likeGroups.isNotEmpty()) {
-                val likeRows = runLikeSearch(plan.likeGroups, businessCardOnly = false)
-                likeRows.forEach { merged.putIfAbsent(it.contentUri, it) }
-            }
-
-            val result = merged.values.sortedByDescending { it.indexedAt }
-            if (result.isEmpty()) {
-                AppLogger.i("PhotoRepository", "SEARCH_NO_RESULT: raw='$query', fts='${plan.ftsQuery}'")
-            }
-            result
-        }.flowOn(Dispatchers.IO)
+        val result = merged.values.sortedByDescending { it.indexedAt }
+        AppLogger.i(
+            "PhotoRepository",
+            "SEARCH_RESULT_SUMMARY: raw='$query' final=${result.size} terms=[${termLogs.joinToString(", ")}]"
+        )
+        if (result.isEmpty()) {
+            AppLogger.i("PhotoRepository", "SEARCH_NO_RESULT: raw='$query', fts='${plan.ftsQuery}'")
+        }
+        return result
     }
 
-    private suspend fun runLikeSearch(groups: List<List<String>>, businessCardOnly: Boolean): List<PhotoEntity> {
+    private suspend fun intersectTermGroups(
+        groups: List<SearchQueryBuilder.TermGroup>,
+        termLogs: MutableList<String>?
+    ): List<PhotoEntity> {
         if (groups.isEmpty()) return emptyList()
-        val cols = listOf("ocrText", "tags", "locationTags", "dateTags", "landmarkTags", "personNames", "phoneNumbers")
-        val whereClauses = ArrayList<String>()
-        val args = ArrayList<Any>()
-        if (businessCardOnly) whereClauses.add("isBusinessCard = 1")
-        for (variants in groups) {
-            val orClauses = ArrayList<String>()
-            for (v in variants) {
-                val escaped = v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                val pattern = "%$escaped%"
-                for (col in cols) {
-                    orClauses.add("$col LIKE ? ESCAPE '\\'")
-                    args.add(pattern)
+        var intersection: LinkedHashMap<String, PhotoEntity>? = null
+        for (tg in groups) {
+            val ftsRows = if (tg.ftsQuery != null) {
+                try {
+                    photoDao.searchPhotosFtsOnce(tg.ftsQuery)
+                } catch (e: Exception) {
+                    AppLogger.w("PhotoRepository", "SEARCH_FTS_FALLBACK: term='${tg.rawTerm}' fts='${tg.ftsQuery}' err=${e.message}")
+                    emptyList()
                 }
+            } else {
+                emptyList()
             }
-            if (orClauses.isNotEmpty()) {
-                whereClauses.add("(" + orClauses.joinToString(" OR ") + ")")
+            val likeRows = if (tg.likeTerms.isNotEmpty() || tg.tagLabels.isNotEmpty()) {
+                runLikeSingleGroup(tg.likeTerms, tg.tagLabels)
+            } else {
+                emptyList()
+            }
+            val unionMap = LinkedHashMap<String, PhotoEntity>()
+            ftsRows.forEach { unionMap[it.contentUri] = it }
+            likeRows.forEach { unionMap.putIfAbsent(it.contentUri, it) }
+            termLogs?.add("'${tg.rawTerm}'(fts=${ftsRows.size},like=${likeRows.size},union=${unionMap.size})")
+
+            if (intersection == null) {
+                intersection = unionMap
+            } else {
+                intersection.keys.retainAll(unionMap.keys)
+            }
+            if (intersection.isEmpty()) break
+        }
+        return intersection?.values?.toList() ?: emptyList()
+    }
+
+    private suspend fun runLikeSingleGroup(variants: List<String>, tagLabels: List<String> = emptyList()): List<PhotoEntity> {
+        if (variants.isEmpty() && tagLabels.isEmpty()) return emptyList()
+        val cols = listOf("ocrText", "tags", "locationTags", "dateTags", "landmarkTags", "personNames", "phoneNumbers")
+        val orClauses = ArrayList<String>()
+        val args = ArrayList<Any>()
+        for (v in variants) {
+            val escaped = v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            val pattern = "%$escaped%"
+            for (col in cols) {
+                orClauses.add("$col LIKE ? ESCAPE '\\'")
+                args.add(pattern)
             }
         }
-        val sql = "SELECT * FROM photos WHERE " + whereClauses.joinToString(" AND ") + " ORDER BY indexedAt DESC"
+        for (label in tagLabels) {
+            val escaped = label.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            orClauses.add("tags LIKE ? ESCAPE '\\'")
+            args.add("%\"label\":\"$escaped\"%")
+        }
+        if (orClauses.isEmpty()) return emptyList()
+        val sql = "SELECT * FROM photos WHERE (" + orClauses.joinToString(" OR ") + ") ORDER BY indexedAt DESC"
         return photoDao.searchRawOnce(SimpleSQLiteQuery(sql, args.toTypedArray()))
     }
     

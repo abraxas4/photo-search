@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class, FaceRejectEntity::class, FaceAssignmentEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class PhotoDatabase : RoomDatabase() {
@@ -198,7 +198,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                 database.execSQL("CREATE INDEX IF NOT EXISTS `index_face_assignments_personId` ON `face_assignments` (`personId`)")
                 database.execSQL(
                     "INSERT INTO face_assignments (faceId, personId, source, path, bestSim, secondBestSim, secondBestPersonId, createdAt) " +
-                        "SELECT id, personId, CASE WHEN confirmed = 1 THEN 'manual' ELSE 'unknown' END, 'MIGRATED', NULL, NULL, NULL, createdAt FROM faces"
+                        "SELECT id, personId, CASE WHEN confirmed = 1 THEN 'legacy_confirmed' ELSE 'unknown' END, 'MIGRATED', NULL, NULL, NULL, createdAt FROM faces"
                 )
                 val c = database.query("SELECT COUNT(*) FROM face_assignments")
                 c.moveToFirst()
@@ -208,15 +208,55 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v1.0.17: Adds photoUri + bounding box columns to face_assignments so provenance survives
+         * faceId changes across reindex, and relabels pre-v1.0.16 migrated confirmed rows as 'legacy_confirmed'.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 7->8 STARTED =====")
+                database.execSQL("ALTER TABLE face_assignments ADD COLUMN photoUri TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE face_assignments ADD COLUMN boxLeft REAL")
+                database.execSQL("ALTER TABLE face_assignments ADD COLUMN boxTop REAL")
+                database.execSQL("ALTER TABLE face_assignments ADD COLUMN boxRight REAL")
+                database.execSQL("ALTER TABLE face_assignments ADD COLUMN boxBottom REAL")
+                database.execSQL("CREATE INDEX IF NOT EXISTS `index_face_assignments_photoUri` ON `face_assignments` (`photoUri`)")
+                database.execSQL(
+                    "UPDATE face_assignments SET " +
+                        "photoUri = COALESCE((SELECT f.photoUri FROM faces f WHERE f.id = face_assignments.faceId), ''), " +
+                        "boxLeft = (SELECT f.boxLeft FROM faces f WHERE f.id = face_assignments.faceId), " +
+                        "boxTop = (SELECT f.boxTop FROM faces f WHERE f.id = face_assignments.faceId), " +
+                        "boxRight = (SELECT f.boxRight FROM faces f WHERE f.id = face_assignments.faceId), " +
+                        "boxBottom = (SELECT f.boxBottom FROM faces f WHERE f.id = face_assignments.faceId)"
+                )
+                database.execSQL(
+                    "UPDATE face_assignments SET source = 'legacy_confirmed' WHERE source = 'manual' AND path = 'MIGRATED'"
+                )
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 7->8 COMPLETED =====")
+            }
+        }
+
+        fun closeInstance() {
+            synchronized(this) {
+                INSTANCE?.close()
+                INSTANCE = null
+            }
+        }
+
         fun getInstance(context: Context): PhotoDatabase {
             return INSTANCE ?: synchronized(this) {
-                com.photosearch.utils.DbBackup.backupBeforeMigrationIfNeeded(context.applicationContext, 7)
+                INSTANCE?.let { return it }
+                val backupRes = com.photosearch.utils.DbBackup.backupBeforeMigrationIfNeeded(context.applicationContext, 8)
+                if (backupRes is com.photosearch.utils.DbBackup.BackupResult.Failed) {
+                    com.photosearch.utils.AppLogger.e("PhotoDatabase", "FACE_DB_BACKUP_ABORT: migration to v8 aborted: ${backupRes.reason}")
+                    throw IllegalStateException("DB backup failed before migration: ${backupRes.reason}")
+                }
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     PhotoDatabase::class.java,
                     "photo_search.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             com.photosearch.utils.AppLogger.i("PhotoDatabase", "DB_OPEN_OK version=${db.version}")

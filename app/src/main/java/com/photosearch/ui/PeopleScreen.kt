@@ -111,6 +111,20 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         try { done(faces.forgetLearned(personId)) } catch (e: Exception) { AppLogger.e("People", "forget failed", e) }
     }
 
+    suspend fun rejectsForPerson(personId: Long) = withContext(Dispatchers.IO) { faces.rejectsForPerson(personId) }
+
+    fun deleteReject(personId: Long, rejectId: Long, done: (Boolean) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        val ok = try { faces.deleteReject(personId, rejectId) } catch (e: Exception) { AppLogger.e("People", "deleteReject failed", e); false }
+        withContext(Dispatchers.Main) { done(ok) }
+    }
+
+    fun listBackups(): List<java.io.File> = com.photosearch.utils.DbBackup.listBackups(getApplication())
+
+    fun restoreBackup(file: java.io.File, done: (Boolean) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        val ok = com.photosearch.utils.DbBackup.restoreBackup(getApplication(), file)
+        withContext(Dispatchers.Main) { done(ok) }
+    }
+
     suspend fun face(id: Long) = faces.face(id)
 
     suspend fun planMove(faceId: Long, targetId: Long) = faces.planMove(faceId, targetId)
@@ -190,6 +204,8 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     var mergePreview by remember { mutableStateOf<FaceIndex.MergePreviewPlan?>(null) }
     var reclassifyPlan by remember { mutableStateOf<FaceIndex.ReclassifyPlan?>(null) }
     var reclassifying by remember { mutableStateOf(false) }
+    var showBackups by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf<java.io.File?>(null) }
 
     val requestMergePreview: (Long) -> Unit = { personId ->
         scope.launch {
@@ -221,6 +237,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                 title = { Text("People (${people.size})") },
                 navigationIcon = { IconButton(onClick = onBackClick) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") } },
                 actions = {
+                    TextButton(onClick = { showBackups = true }) { Text("백업") }
                     TextButton(enabled = !reclassifying, onClick = {
                         reclassifying = true
                         scope.launch {
@@ -268,17 +285,20 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
         }
     }
 
-    // v1.0.16: Merge preview dialog after naming (user confirms or unchecks candidate faces)
+    // v1.0.17: Merge preview dialog — defaults to UNCHECKED, lowest similarity (most suspicious) at top.
     mergePreview?.let { mp ->
-        var unchecked by remember(mp) { mutableStateOf(emptySet<Long>()) }
-        val confirmedIds = mp.candidates.map { it.faceId }.filter { it !in unchecked }.toSet()
+        var checked by remember(mp) { mutableStateOf(emptySet<Long>()) }
+        val allIds = remember(mp) { mp.candidates.map { it.faceId }.toSet() }
         AlertDialog(
             onDismissRequest = { mergePreview = null },
-            title = { Text("'${mp.targetName}' 닮은 얼굴 ${mp.candidates.size}개 합칠까요?") },
+            title = { Text("'${mp.targetName}' 닮은 얼굴 ${mp.candidates.size}개 확인") },
             text = {
                 Column {
-                    Text("이름 없는 묶음에서 닮은 얼굴을 찾았어요. 다른 사람은 눌러서 빼세요.")
-                    Spacer(Modifier.height(8.dp))
+                    Text("의심스러운 얼굴이 위에 있어요. 합칠 얼굴만 눌러 선택하세요. 선택하지 않은 얼굴은 '아님'으로 학습되지 않아요.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { checked = allIds }) { Text("전체 선택") }
+                        TextButton(onClick = { checked = emptySet() }) { Text("전체 해제") }
+                    }
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(56.dp),
                         modifier = Modifier.heightIn(max = 300.dp),
@@ -286,40 +306,54 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(mp.candidates, key = { it.faceId }) { c ->
-                            val out = c.faceId in unchecked
+                            val selected = c.faceId in checked
                             Box(Modifier.clickable {
-                                unchecked = if (out) unchecked - c.faceId else unchecked + c.faceId
-                            }.alpha(if (out) 0.3f else 1f)) {
+                                checked = if (selected) checked - c.faceId else checked + c.faceId
+                            }.alpha(if (selected) 1f else 0.45f)) {
                                 FaceThumb(c.faceId, vm, 52.dp)
-                                if (out) Text("제외", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    if (selected) "선택" else "%.2f".format(c.sim),
+                                    Modifier.align(Alignment.BottomCenter),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
                             }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(enabled = confirmedIds.isNotEmpty(), onClick = {
+                TextButton(enabled = checked.isNotEmpty(), onClick = {
                     mergePreview = null
-                    vm.applyMergePreview(mp, confirmedIds) { n -> notify("'${mp.targetName}'에 ${n}개 합쳤어요") }
-                }) { Text("${confirmedIds.size}개 합치기") }
+                    vm.applyMergePreview(mp, checked) { n ->
+                        if (n < 0) notify("재색인이 실행되어 미리보기가 오래되었어요. 다시 열어 주세요.")
+                        else notify("'${mp.targetName}'에 ${n}개 합쳤어요")
+                    }
+                }) { Text("${checked.size}개 합치기") }
             },
             dismissButton = { TextButton(onClick = { mergePreview = null }) { Text("건너뛰기") } }
         )
     }
 
-    // v1.0.16: Reclassify preview dialog (recomputed from user-confirmed faces only)
+    // v1.0.17: Reclassify preview dialog — defaults "미분류로 분리" to UNCHECKED, shows per-person anchor counts & guidance.
     reclassifyPlan?.let { rp ->
-        var unchecked by remember(rp) { mutableStateOf(emptySet<Long>()) }
+        val defaultUnchecked = remember(rp) { rp.changes.filter { it.toPersonId == null }.map { it.faceId }.toSet() }
+        var unchecked by remember(rp) { mutableStateOf(defaultUnchecked) }
         val acceptedIds = rp.changes.map { it.faceId }.filter { it !in unchecked }.toSet()
+        val anchorSummary = remember(rp) { rp.anchorsPerPerson.values.joinToString(", ") { "${it.first} ${it.second}개" } }
         AlertDialog(
             onDismissRequest = { reclassifyPlan = null },
             title = { Text("재분류 미리보기 (${rp.changes.size}개)") },
             text = {
                 Column {
-                    Text("사용자가 확인한 기준 얼굴 ${rp.confirmedAnchorsCount}개(${rp.peopleWithAnchors}명)만으로 다시 계산했어요. 적용 전에 DB를 자동 백업합니다.")
-                    if (rp.skippedNoAnchor > 0) {
-                        Text("확인된 얼굴이 없는 ${rp.skippedNoAnchor}명은 건드리지 않았어요.", style = MaterialTheme.typography.bodySmall)
+                    Text("기준 얼굴 ${rp.confirmedAnchorsCount}개(${rp.peopleWithAnchors}명)로 계산했어요. 적용 전에 DB를 안전 백업합니다.")
+                    if (anchorSummary.isNotBlank()) {
+                        Text("사람별 기준: $anchorSummary", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    if (rp.skippedNoAnchor > 0 || rp.peopleWithAnchors < 2) {
+                        Text("확인된 기준 얼굴이 없는 사람(${rp.skippedNoAnchor}명)으로는 얼굴이 옮겨지지 않아요. 섞인 두 사람 모두 '본인 맞음'을 먼저 지정해 주세요.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("'미분류' 분리는 기본 해제되어 있어요. 필요한 항목만 체크하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(rp.changes, key = { it.faceId }) { ch ->
@@ -347,10 +381,62 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
             confirmButton = {
                 TextButton(enabled = acceptedIds.isNotEmpty(), onClick = {
                     reclassifyPlan = null
-                    vm.applyReclassify(rp, acceptedIds) { n -> notify("${n}개 얼굴을 재분류했어요") }
+                    vm.applyReclassify(rp, acceptedIds) { n ->
+                        when (n) {
+                            -1 -> notify("재색인이 실행되어 미리보기가 오래되었어요. 다시 계산해 주세요.")
+                            -2 -> notify("DB 백업에 실패해 재분류를 중단했어요. 저장 공간을 확인해 주세요.")
+                            else -> notify("${n}개 얼굴을 재분류했어요")
+                        }
+                    }
                 }) { Text("${acceptedIds.size}개 적용") }
             },
             dismissButton = { TextButton(onClick = { reclassifyPlan = null }) { Text("취소") } }
+        )
+    }
+
+    if (showBackups) {
+        val backups = remember(showBackups) { vm.listBackups() }
+        AlertDialog(
+            onDismissRequest = { showBackups = false },
+            title = { Text("DB 백업 목록 (${backups.size}개)") },
+            text = {
+                if (backups.isEmpty()) {
+                    Text("저장된 DB 백업이 없어요. 마이그레이션이나 재분류 적용 시 자동으로 생성돼요.")
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(backups, key = { it.name }) { f ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { showBackups = false; confirmRestore = f }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(f.name, style = MaterialTheme.typography.bodySmall)
+                                    Text("${f.length() / 1024} KB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text("복원", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBackups = false }) { Text("닫기") } }
+        )
+    }
+
+    confirmRestore?.let { file ->
+        AlertDialog(
+            onDismissRequest = { confirmRestore = null },
+            title = { Text("백업으로 복원할까요?") },
+            text = { Text("'${file.name}' 시점으로 얼굴·검색 DB를 되돌려요. 현재 DB는 안전 사본으로 먼저 보관합니다. 복원 후 앱을 다시 열면 반영돼요.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRestore = null
+                    vm.restoreBackup(file) { ok ->
+                        notify(if (ok) "DB를 복원했어요. 앱을 다시 실행해 주세요." else "백업 복원에 실패했어요. 로그를 확인해 주세요.")
+                    }
+                }) { Text("복원") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRestore = null }) { Text("취소") } }
         )
     }
 }
@@ -411,8 +497,8 @@ fun PersonDetailScreen(
                         }
                     }) { Text(if (checking) "확인 중…" else "안 맞는 얼굴 정리") }
                     if (learned > 0) {
-                        Text("뺀 얼굴 ${learned}개 기억 중", style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { askForget = true }) { Text("잊기") }
+                        Text("아님 기억 ${learned}개", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { askForget = true }) { Text("점검/비우기") }
                     }
                 }
                 Text("잘못 들어간 얼굴은 눌러서 옮기거나 빼세요. '본인 맞음'으로 확인한 얼굴은 재분류 기준으로 쓰여요.", style = MaterialTheme.typography.bodySmall)
@@ -624,9 +710,11 @@ fun PersonDetailScreen(
     if (askForget) {
         AlertDialog(
             onDismissRequest = { askForget = false },
-            title = { Text("기억한 것을 잊을까요?") },
-            text = { Text("이 사람에서 뺀 얼굴 ${learned}개를 더 이상 기억하지 않아요. 얼굴은 그대로 있고, 닮은 얼굴이 다시 이 사람에 자동으로 들어올 수 있어요.") },
-            confirmButton = { TextButton(onClick = { askForget = false; vm.forgetLearned(person.id) { notify("${it}개 잊었어요") } }) { Text("잊기") } },
+            title = { Text("'아님' 기억 점검 (${learned}개)") },
+            text = {
+                Text("이 사람에 대해 기억 중인 '아님' 얼굴이 ${learned}개 있어요. 이전 버전(v1.0.15 이하)에서 따라 이동으로 잘못 기억된 항목이 섞여 있으면 본인 얼굴을 밀어낼 수 있어요. 모두 비우면 현재 얼굴은 그대로 두고 '아님' 기억만 초기화합니다.")
+            },
+            confirmButton = { TextButton(onClick = { askForget = false; vm.forgetLearned(person.id) { notify("${it}개 '아님' 기억을 비웠어요") } }) { Text("모두 비우기") } },
             dismissButton = { TextButton(onClick = { askForget = false }) { Text("취소") } }
         )
     }

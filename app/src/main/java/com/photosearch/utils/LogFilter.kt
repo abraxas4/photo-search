@@ -11,9 +11,9 @@ object LogFilter {
     private val head = Regex("""^\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} (\w+)/([^:]+): (.*)$""")
     private val faceTags = setOf("FaceIndex", "FaceEngine", "FaceAligner", "FaceClustering", "People", "DbBackup")
     private val faceWords = Regex("""\b(FACE_\w*|PERSON_\w*)""")
-    private val indexingTags = setOf("IndexingWorker", "PhotoRepository", "LandmarkFinder", "VisionLandmarkClassifier",
+    private val indexingTags = setOf("IndexingWorker", "PhotoRepository", "LandmarkFinder", "VisionLandmarkClassifier", "TextNormalizer",
         "OfflineGeocoder", "ObjectDetector", "TextRecognizer", "ExifExtractor", "CountryAliases", "PlaceAliases", "ImageOrientation", "MediaScanner", "MainViewModel")
-    private val indexingWords = Regex("""\b(INDEX\w*|FULL_REINDEX\w*|RESCAN\w*|LANDMARK\w*|GEOCOD\w*|VISION\w*|COUNTRY_ALIAS\w*|PLACE_ALIAS\w*|IMAGE_ORIENTATION\w*|SEARCH_\w*|SKIP|BATTERY\w*|LIMITS)\b""")
+    private val indexingWords = Regex("""\b(INDEX\w*|FULL_REINDEX\w*|RESCAN\w*|LANDMARK\w*|GEOCOD\w*|VISION\w*|COUNTRY_ALIAS\w*|PLACE_ALIAS\w*|TEXT_NORM\w*|IMAGE_ORIENTATION\w*|SEARCH_\w*|LOG_TRIMMED|SKIP|BATTERY\w*|LIMITS)\b""")
     private val errorWords = Regex("""\b\w*(_FAILED|_ERROR)\b""")
 
     fun parse(log: String): List<Entry> {

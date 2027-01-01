@@ -52,6 +52,9 @@ interface FaceDao {
     @Query("SELECT * FROM persons")
     suspend fun getAllPersons(): List<PersonEntity>
 
+    @Query("SELECT DISTINCT name FROM persons WHERE name IS NOT NULL AND name != '' AND unsorted = 0")
+    suspend fun getAllNamedPersonNames(): List<String>
+
     @Query("SELECT * FROM persons WHERE id = :id")
     suspend fun getPerson(id: Long): PersonEntity?
 
@@ -108,6 +111,9 @@ interface FaceDao {
     @Query("DELETE FROM face_rejects WHERE id IN (:ids)")
     suspend fun deleteRejects(ids: List<Long>)
 
+    @Query("DELETE FROM face_rejects WHERE id = :id")
+    suspend fun deleteRejectById(id: Long): Int
+
     @Query("DELETE FROM face_rejects WHERE personId = :personId")
     suspend fun deleteRejectsForPerson(personId: Long): Int
 
@@ -125,6 +131,12 @@ interface FaceDao {
 
     @Query("DELETE FROM face_assignments WHERE faceId IN (:faceIds)")
     suspend fun deleteAssignmentsForFaces(faceIds: List<Long>)
+
+    @Query("SELECT * FROM face_assignments WHERE photoUri = :photoUri ORDER BY id DESC")
+    suspend fun getAssignmentsForPhoto(photoUri: String): List<FaceAssignmentEntity>
+
+    @Query("DELETE FROM face_assignments WHERE photoUri = :photoUri")
+    suspend fun deleteAssignmentsForPhoto(photoUri: String)
 
     @Query("""
         SELECT a.source AS source, COUNT(*) AS count

@@ -17,7 +17,8 @@ object Limits {
         "Max faces per photo: ${FaceConfig.FACE_MAX_PER_PHOTO}",
         "Face move (FACE_REASSIGN): move-along needs sim_target >= ${FaceConfig.FACE_AUTO_ASSIGN_SIM} (approved); move-along faces are NOT added to reject list (v1.0.16, FACE_MOVEALONG_NOT_REJECTED)",
         "RESULTS_DEBOUNCE_MS: ${ResultListDebounce.RESULTS_DEBOUNCE_MS} ms (provisional, approved in principle)",
-        "Viewer zoom (v1.0.14): double-tap ${com.photosearch.ui.ZoomMath.DOUBLE_TAP_SCALE}x, max pinch ${com.photosearch.ui.ZoomMath.MAX_SCALE.toInt()}x; zoomed image decoded at full resolution unless the bitmap would exceed a quarter of the free heap (16-96 MB) - then downsampled, logged ZOOM_IMAGE_CAPPED"
+        "Viewer zoom (v1.0.14): double-tap ${com.photosearch.ui.ZoomMath.DOUBLE_TAP_SCALE}x, max pinch ${com.photosearch.ui.ZoomMath.MAX_SCALE.toInt()}x; zoomed image decoded at full resolution unless the bitmap would exceed a quarter of the free heap (16-96 MB) - then downsampled, logged ZOOM_IMAGE_CAPPED",
+        "Search (v1.0.17): particle-strip min stem=${SearchQueryBuilder.MIN_PARTICLE_STEM_LEN} (needs approval), FTS prefix '*' min user term len=${SearchQueryBuilder.MIN_PREFIX_TERM_LEN} (needs approval), per-term FTS union LIKE always enabled (no count cap)"
     )
 
     fun describe(): String = lines().joinToString("; ")
