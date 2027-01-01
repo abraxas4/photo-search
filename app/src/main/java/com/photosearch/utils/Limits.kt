@@ -16,6 +16,13 @@ object Limits {
     /** NEEDS APPROVAL (new in v1.0.18): minimum IoU to match an old face box to a re-detected face box on the same photo during reindex. */
     const val FACE_REINDEX_MATCH_MIN_IOU = 0.30f
 
+    /**
+     * NEEDS APPROVAL (new in v1.0.22): internal performance parameter, not a content rule. Number of photo rows read and
+     * updated per batch when rebuilding photos.searchText (DB migration 10->11 and the text backfill), so the whole
+     * table is never held in memory at once. Each batch is logged (SEARCH_TEXT_REBUILD_BATCH).
+     */
+    const val SEARCH_TEXT_REBUILD_BATCH_ROWS = 300
+
     fun lines(): List<String> = listOf(
         "GPS landmark radius: ${LandmarkFinder.LANDMARK_DISTANCE_KM} km, top 10 (approved)",
         "Vision landmark threshold: ${VisionLandmarkClassifier.LANDMARK_CONFIDENCE_THRESHOLD} (approved)",
@@ -28,6 +35,7 @@ object Limits {
         "Face reindex matching (v1.0.18, NEEDS APPROVAL): FACE_REINDEX_MATCH_MIN_IOU=$FACE_REINDEX_MATCH_MIN_IOU (IoU-only 1:1 over all faces of the photo since v1.0.19; center-distance fallback removed); unmatched confirmed faces are kept as orphaned (FACE_CONFIRMED_KEPT_UNMATCHED, never deleted, not anchors)",
         "RESULTS_DEBOUNCE_MS: ${ResultListDebounce.RESULTS_DEBOUNCE_MS} ms (provisional, approved in principle)",
         "Viewer zoom (v1.0.14): double-tap ${com.photosearch.ui.ZoomMath.DOUBLE_TAP_SCALE}x, max pinch ${com.photosearch.ui.ZoomMath.MAX_SCALE.toInt()}x; zoomed image decoded at full resolution unless the bitmap would exceed a quarter of the free heap (16-96 MB) - then downsampled, logged ZOOM_IMAGE_CAPPED",
+        "searchText rebuild batch (v1.0.22, NEEDS APPROVAL): SEARCH_TEXT_REBUILD_BATCH_ROWS=$SEARCH_TEXT_REBUILD_BATCH_ROWS rows per batch (performance only, logged SEARCH_TEXT_REBUILD_BATCH)",
         "Search (v1.0.18): particle-strip min stem=$MIN_PARTICLE_STEM_LEN (NEEDS APPROVAL), FTS prefix '*' min Korean term len=$MIN_PREFIX_TERM_LEN (NEEDS APPROVAL); Latin terms use word-boundary non-tags FTS + exact JSON tag label match (no substring LIKE); v1.0.20 splits only Latin<->Hangul boundaries, only in the search-only searchText column (original text kept for display; digit<->Hangul and digit<->Latin never split)"
     )
 

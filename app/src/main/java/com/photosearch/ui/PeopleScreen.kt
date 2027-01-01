@@ -44,6 +44,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,10 +55,10 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     private val faces = FaceIndex.get(app)
     val people: StateFlow<List<PersonSummary>> =
         // v1.0.19: re-subscribe to the new DB instance after a restore.
-        com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { faces.observePeople() }
+        com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { ioDb { faces.observePeople() }.safeDb("people list") }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun facesOf(personId: Long) = com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { faces.observeFaces(personId) }
+    fun facesOf(personId: Long) = com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { ioDb { faces.observeFaces(personId) }.safeDb("faces of person $personId") }
 
     fun rename(personId: Long, name: String, done: (Long) -> Unit = {}) = viewModelScope.launch {
         try { done(faces.rename(personId, name)) } catch (e: Exception) { AppLogger.e("People", "rename failed", e) }
@@ -119,7 +121,22 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         try { faces.applyRemove(plan, kept); withContext(Dispatchers.Main) { done() } } catch (e: Exception) { AppLogger.e("People", "remove failed", e) }
     }
 
-    fun learnedCount(personId: Long) = com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { faces.observeRejectCount(personId) }
+    fun learnedCount(personId: Long) = com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { ioDb { faces.observeRejectCount(personId) }.safeDb("learned count") }
+
+    /**
+     * v1.0.22: a DB read can fail (DatabaseBusyException while a restore swaps the DB or the DB is opening in the
+     * background, or an open failure). Log it and emit nothing for this epoch instead of crashing the app;
+     * dbEpoch.flatMapLatest re-subscribes on the next epoch.
+     */
+    /**
+     * v1.0.22: create the Room flow (which calls getInstance()) on Dispatchers.IO, so the main thread never opens
+     * the DB or waits for a background open (e.g. People screen right after an update while the pre-migration backup runs).
+     */
+    private fun <T> ioDb(block: () -> kotlinx.coroutines.flow.Flow<T>): kotlinx.coroutines.flow.Flow<T> =
+        kotlinx.coroutines.flow.flow { emitAll(withContext(Dispatchers.IO) { block() }) }
+
+    private fun <T> kotlinx.coroutines.flow.Flow<T>.safeDb(what: String): kotlinx.coroutines.flow.Flow<T> =
+        this.catch { e -> AppLogger.w("People", "PEOPLE_DB_READ_FAILED: $what: ${e.javaClass.simpleName}: ${e.message}; waiting for the next DB epoch") }
 
     fun forgetLearned(personId: Long, done: (Int) -> Unit) = viewModelScope.launch {
         try { done(faces.forgetLearned(personId)) } catch (e: Exception) { AppLogger.e("People", "forget failed", e) }
@@ -154,7 +171,7 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.Main) { done(ok) }
     }
 
-    suspend fun face(id: Long) = faces.face(id)
+    suspend fun face(id: Long) = withContext(Dispatchers.IO) { try { faces.face(id) } catch (e: Exception) { AppLogger.w("People", "PEOPLE_DB_READ_FAILED: face $id thumbnail: ${e.javaClass.simpleName}: ${e.message}"); null } }
 
     suspend fun planMove(faceId: Long, targetId: Long) = faces.planMove(faceId, targetId)
 
@@ -535,28 +552,42 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     }
 
     legacyMovePlan?.let { mp ->
-        val along = mp.moves.count { !it.picked }
+        val along = mp.moves.filter { !it.picked }
+        // v1.0.22: move-along faces are shown as thumbnails and start UNCHECKED (like the merge preview);
+        // only faces the user taps are moved along with the picked face.
+        var checkedAlong by remember(mp) { mutableStateOf(emptySet<Long>()) }
         AlertDialog(
             onDismissRequest = { legacyMovePlan = null },
             title = { Text("이 얼굴을 옮길까요?") },
-            text = { Text(if (along > 0) "고른 얼굴과 함께 닮은 얼굴 ${along}개도 같이 옮겨져요. 고른 얼굴만 옮길 수도 있어요." else "고른 얼굴을 옮기고 '본인 맞음'으로 저장해요.") },
-            confirmButton = {
-                Row {
-                    if (along > 0) TextButton(onClick = {
-                        legacyMovePlan = null
-                        vm.applyMove(mp.copy(moves = mp.moves.filter { it.picked }), emptySet()) {
-                            scope.launch { legacyList = vm.legacyFaces(); legacyRefresh++ }
-                            notify("고른 얼굴만 옮겼어요")
+            text = {
+                Column {
+                    Text(if (along.isNotEmpty()) "고른 얼굴과 닮은 얼굴 ${along.size}개가 있어요. 같이 옮길 얼굴만 눌러 선택하세요. 선택하지 않은 얼굴은 그대로 남아요." else "고른 얼굴을 옮기고 '본인 맞음'으로 저장해요.")
+                    Spacer(Modifier.height(8.dp))
+                    LazyVerticalGrid(columns = GridCells.Adaptive(56.dp), modifier = Modifier.heightIn(max = 300.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(mp.moves, key = { it.faceId }) { m ->
+                            val on = m.picked || m.faceId in checkedAlong
+                            Box(Modifier.clickable(enabled = !m.picked) {
+                                checkedAlong = if (m.faceId in checkedAlong) checkedAlong - m.faceId else checkedAlong + m.faceId
+                            }.alpha(if (on) 1f else 0.4f)) {
+                                FaceThumb(m.faceId, vm, 52.dp)
+                                Text(if (m.picked) "선택" else if (on) "같이" else "안 옮김", Modifier.align(Alignment.BottomCenter),
+                                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                            }
                         }
-                    }) { Text("이것만") }
-                    TextButton(onClick = {
-                        legacyMovePlan = null
-                        vm.applyMove(mp, emptySet()) {
-                            scope.launch { legacyList = vm.legacyFaces(); legacyRefresh++ }
-                            notify("옮겼어요")
-                        }
-                    }) { Text(if (along > 0) "${along + 1}개 옮기기" else "옮기기") }
+                    }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    legacyMovePlan = null
+                    val excluded = along.map { it.faceId }.filter { it !in checkedAlong }.toSet()
+                    AppLogger.i("People", "FACE_LEGACY_MOVE_PREVIEW: picked ${mp.pickedFaceId}, move-along ${along.size} shown, ${checkedAlong.size} checked by user, ${excluded.size} not moved")
+                    vm.applyMove(mp, excluded) {
+                        scope.launch { legacyList = vm.legacyFaces(); legacyRefresh++ }
+                        notify(if (checkedAlong.isEmpty()) "고른 얼굴만 옮겼어요" else "${checkedAlong.size + 1}개 옮겼어요")
+                    }
+                }) { Text(if (checkedAlong.isEmpty()) "이것만 옮기기" else "${checkedAlong.size + 1}개 옮기기") }
             },
             dismissButton = { TextButton(onClick = { legacyMovePlan = null }) { Text("취소") } }
         )

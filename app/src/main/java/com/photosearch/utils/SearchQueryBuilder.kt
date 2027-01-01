@@ -252,8 +252,13 @@ object SearchQueryBuilder {
 
         // v1.0.21: month terms use FTS tokens PLUS substring LIKE, and the LIKE candidates are filtered by monthPattern
         // (v1.0.20 dropped LIKE, so OCR "2024년3월15일" and "03월" were missed; plain LIKE '%1월%' would match "11월").
-        val likes = likeParts.toList()
         val monthPattern = monthPatternFor(original) ?: stripped?.let { monthPatternFor(it) }
+        // v1.0.22: spelling variants of month terms as LIKE candidates (then filtered by monthPattern):
+        // "03월" also looks for "3월"; "3월15일" also looks for "3월 15일", "03월15일", "3월 15일" ...
+        if (monthPattern != null) {
+            for (t in listOfNotNull(original, stripped)) for (v in monthLikeVariants(t)) likeParts.add(v)
+        }
+        val likes = likeParts.toList()
         if (monthPattern != null) {
             AppLogger.d("SearchQueryBuilder", "SEARCH_MONTH_TERM_FILTERED_LIKE: '$original' uses FTS + substring LIKE, LIKE candidates must match /${monthPattern.pattern}/")
         }
@@ -277,6 +282,26 @@ object SearchQueryBuilder {
         val day = m.groupValues[2]
         val dayPart = if (day.isNotEmpty()) "\\s*0?${day.trimStart('0').ifEmpty { "0" }}일" else ""
         return Regex("(?<!\\d)0?${month}월${dayPart}")
+    }
+
+    /** v1.0.22: LIKE spellings for a month term: leading zero on month/day toggled, optional space before the day. */
+    fun monthLikeVariants(term: String): List<String> {
+        val m = MONTH_TERM.find(term) ?: return emptyList()
+        if (m.range.first != 0) return emptyList()
+        val monthRaw = m.groupValues[1]
+        val dayRaw = m.groupValues[2]
+        val months = LinkedHashSet<String>().apply { add(monthRaw); add(monthRaw.trimStart('0').ifEmpty { "0" }); if (monthRaw.length == 1 || monthRaw.startsWith("0")) add(monthRaw.trimStart('0').padStart(2, '0')) }
+        val out = LinkedHashSet<String>()
+        for (mo in months) {
+            if (dayRaw.isEmpty()) {
+                out.add("${mo}월")
+            } else {
+                val days = LinkedHashSet<String>().apply { add(dayRaw); add(dayRaw.trimStart('0').ifEmpty { "0" }); add(dayRaw.trimStart('0').padStart(2, '0')) }
+                for (d in days) { out.add("${mo}월${d}일"); out.add("${mo}월 ${d}일") }
+            }
+        }
+        out.remove(term)
+        return out.toList()
     }
 
     private fun addPhoneVariants(term: String, ftsParts: MutableSet<String>, likeParts: MutableSet<String>) {

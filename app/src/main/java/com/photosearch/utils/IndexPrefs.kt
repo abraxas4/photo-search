@@ -49,8 +49,28 @@ object IndexPrefs {
             .putInt(KEY_COUNTRY_ALIAS_VER, 0)
             .putInt(KEY_TEXT_NORM_VER, 0)
             .commit()
-        _target.value = safeGen
+        // v1.0.22: while a restore holds the DB lock, do not notify observers yet. They would query the DB on the
+        // main thread during the restore, fail with DatabaseBusyException and stop. Published by publishAfterRestore().
+        if (com.photosearch.data.PhotoDatabase.isRestoreInProgress) {
+            pendingTargetPublish = true
+            pendingTargetValue = safeGen
+            AppLogger.i("IndexPrefs", "RESTORE_TARGET_PUBLISH_DEFERRED: full_reindex_target_gen=$safeGen saved; observers are notified after the restore unlocks")
+        } else {
+            _target.value = safeGen
+        }
         _rotatedPending.value = false
+    }
+
+    @Volatile private var pendingTargetPublish = false
+    @Volatile private var pendingTargetValue = 0
+
+    /** v1.0.22: called after the restore lock is released; notifies target observers (they re-subscribe to the new DB). */
+    fun publishAfterRestore() {
+        if (!pendingTargetPublish) return
+        pendingTargetPublish = false
+        val v = pendingTargetValue
+        _target.value = v
+        AppLogger.i("IndexPrefs", "RESTORE_TARGET_PUBLISHED: full_reindex_target_gen=$v published after restore unlock")
     }
 
     /** v1.0.18: Queue a pass that re-analyzes ONLY photos with non-zero EXIF rotation/flip. */

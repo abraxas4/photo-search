@@ -2,6 +2,7 @@ package com.photosearch.utils
 
 import android.content.Context
 import com.photosearch.data.PhotoDatabase
+import com.photosearch.data.TextNormRow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.text.Normalizer
@@ -22,7 +23,7 @@ object TextNormalizer {
      * Spaces that v1.0.19 inserted between a digit and Hangul are removed again (TEXT_DIGIT_HANGUL_REJOINED).
      * dateTags also get "<year>년" (DATE_YEAR_KO_BACKFILL).
      */
-    const val BACKFILL_VERSION = 4
+    const val BACKFILL_VERSION = 5
     private const val PREF = "text_norm_backfill_version"
     private val passLock = Mutex()
 
@@ -159,11 +160,13 @@ object TextNormalizer {
             if (norm.isNotBlank() && norm != col) parts.add(norm)
             val split = splitScriptBoundaries(col)
             if (split != col) parts.add(split)
+            // v1.0.22: only the JOINED digit-Hangul form is derived. The spaced form ("3개" -> "3 개") made the
+            // single-syllable counter a token, so English synonyms like dog->"개", bottle->"병", cup->"잔", boat->"배"
+            // matched "3개", "2병", "1잔", "3배". A spaced query ("2024 제주") is two AND terms and finds "2024제주" by
+            // substring, so the spaced form is not needed.
             for (base in listOf(col, split).distinct()) {
                 val joined = joinDigitHangul(base)
                 if (joined != base) parts.add(joined)
-                val spaced = splitDigitHangul(base)
-                if (spaced != base) parts.add(spaced)
             }
         }
         return parts.joinToString(" ")
@@ -188,40 +191,102 @@ object TextNormalizer {
         if (done >= 3) {
             AppLogger.w("TextNormalizer", "TEXT_RAW_SPACING_NOT_RECOVERABLE: previous backfill v$done (v1.0.20) may have removed original digit-space-Hangul spacing from stored text; v$BACKFILL_VERSION does not modify stored text and rebuilds only searchText")
         }
-        val dao = db.photoDao()
-        val rows = dao.getTextNormRows()
+        // v1.0.22: batched by rowid (SEARCH_TEXT_REBUILD_BATCH_ROWS) so all rows are never held in memory at once.
+        val sdb = db.openHelper.writableDatabase
+        val batchSize = Limits.SEARCH_TEXT_REBUILD_BATCH_ROWS
+        var rows = 0
         var changed = 0
         var yearAdded = 0
         var boundarySplit = 0
         var digitHangulDerived = 0
-        for (r in rows) {
-            // Stored columns are kept exactly as they are (no normalize, no join).
-            val nDate = withKoreanYear(r.dateTags)
-            if (nDate != r.dateTags) yearAdded++
-            val st = buildSearchText(r.ocrText, r.locationTags, r.landmarkTags, r.personNames, nDate)
-            val joinedAll = "${r.ocrText} ${r.locationTags} ${r.landmarkTags} ${r.personNames} ${r.dateTags}"
-            if (splitScriptBoundaries(joinedAll) != joinedAll) boundarySplit++
-            if (joinDigitHangul(joinedAll) != joinedAll || splitDigitHangul(joinedAll) != joinedAll) digitHangulDerived++
-            if (nDate != r.dateTags || st != r.searchText) {
-                dao.updateNormalizedText(r.contentUri, r.ocrText, r.locationTags, r.landmarkTags, r.personNames, nDate, st)
-                changed++
+        var lastRowId = -1L
+        var batchNo = 0
+        while (true) {
+            val batch = ArrayList<Pair<Long, TextNormRow>>()
+            sdb.query(
+                "SELECT rowid, contentUri, ocrText, locationTags, landmarkTags, personNames, dateTags, searchText FROM photos WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                arrayOf<Any>(lastRowId, batchSize)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    batch.add(c.getLong(0) to TextNormRow(c.getString(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "", c.getString(6) ?: "", c.getString(7) ?: ""))
+                }
             }
+            if (batch.isEmpty()) break
+            batchNo++
+            var batchChanged = 0
+            sdb.beginTransaction()
+            try {
+                for ((rowId, r) in batch) {
+                    rows++
+                    lastRowId = rowId
+                    // Stored columns are kept exactly as they are (no normalize, no join).
+                    val nDate = withKoreanYear(r.dateTags)
+                    if (nDate != r.dateTags) yearAdded++
+                    val st = buildSearchText(r.ocrText, r.locationTags, r.landmarkTags, r.personNames, nDate)
+                    val joinedAll = "${r.ocrText} ${r.locationTags} ${r.landmarkTags} ${r.personNames} ${r.dateTags}"
+                    if (splitScriptBoundaries(joinedAll) != joinedAll) boundarySplit++
+                    if (joinDigitHangul(joinedAll) != joinedAll) digitHangulDerived++
+                    if (nDate != r.dateTags || st != r.searchText) {
+                        sdb.execSQL(
+                            "UPDATE photos SET dateTags = ?, searchText = ? WHERE rowid = ?",
+                            arrayOf<Any>(nDate, st, rowId)
+                        )
+                        changed++
+                        batchChanged++
+                    }
+                }
+                sdb.setTransactionSuccessful()
+            } finally {
+                sdb.endTransaction()
+            }
+            AppLogger.i("TextNormalizer", "SEARCH_TEXT_REBUILD_BATCH: backfill v$BACKFILL_VERSION batch $batchNo: ${batch.size} rows (rowid<=$lastRowId), $batchChanged updated (batch size $batchSize, NEEDS APPROVAL)")
+            if (batch.size < batchSize) break
         }
-        AppLogger.i("TextNormalizer", "TEXT_STORED_KEPT_ORIGINAL: stored OCR/location/landmark/person text of ${rows.size} photos left unchanged; digit-Hangul joined/spaced forms written only to searchText ($digitHangulDerived photos have digit-Hangul boundaries) (v$BACKFILL_VERSION)")
-        AppLogger.i("TextNormalizer", "DATE_YEAR_KO_BACKFILL: $yearAdded of ${rows.size} existing photos got '<year>년' added to dateTags (v$BACKFILL_VERSION, no ML re-run)")
-        AppLogger.i("TextNormalizer", "TEXT_SCRIPT_BOUNDARY_BACKFILL: $boundarySplit of ${rows.size} existing photos have Latin/Hangul boundaries; split form written to search-only searchText, original kept for display (v$BACKFILL_VERSION)")
+        AppLogger.i("TextNormalizer", "TEXT_STORED_KEPT_ORIGINAL: stored OCR/location/landmark/person text of $rows photos left unchanged; digit-Hangul joined forms written only to searchText ($digitHangulDerived photos have spaced digit-Hangul) (v$BACKFILL_VERSION)")
+        AppLogger.i("TextNormalizer", "DATE_YEAR_KO_BACKFILL: $yearAdded of $rows existing photos got '<year>년' added to dateTags (v$BACKFILL_VERSION, no ML re-run)")
+        AppLogger.i("TextNormalizer", "TEXT_SCRIPT_BOUNDARY_BACKFILL: $boundarySplit of $rows existing photos have Latin/Hangul boundaries; split form written to search-only searchText, original kept for display (v$BACKFILL_VERSION)")
         prefs.edit().putInt(PREF, BACKFILL_VERSION).apply()
-        AppLogger.i("TextNormalizer", "TEXT_NORM_BACKFILL: updated $changed of ${rows.size} existing photos (v$BACKFILL_VERSION)")
+        AppLogger.i("TextNormalizer", "TEXT_NORM_BACKFILL: updated $changed of $rows existing photos (v$BACKFILL_VERSION)")
         changed
     }
 
     /** Recomputes photos.searchText where it is out of date (after alias passes). Returns number of rows updated. */
     suspend fun refreshSearchText(db: PhotoDatabase, reason: String): Int {
-        val dao = db.photoDao()
+        // v1.0.22: batched by rowid like the backfill (SEARCH_TEXT_REBUILD_BATCH_ROWS).
+        val sdb = db.openHelper.writableDatabase
+        val batchSize = Limits.SEARCH_TEXT_REBUILD_BATCH_ROWS
         var n = 0
-        for (r in dao.getTextNormRows()) {
-            val st = buildSearchText(r.ocrText, r.locationTags, r.landmarkTags, r.personNames, r.dateTags)
-            if (st != r.searchText) { dao.updateSearchText(r.contentUri, st); n++ }
+        var lastRowId = -1L
+        var batchNo = 0
+        while (true) {
+            val batch = ArrayList<Triple<Long, String, String>>() // rowid, contentUri, current searchText
+            val built = HashMap<Long, String>()
+            sdb.query(
+                "SELECT rowid, contentUri, ocrText, locationTags, landmarkTags, personNames, dateTags, searchText FROM photos WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                arrayOf<Any>(lastRowId, batchSize)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    batch.add(Triple(id, c.getString(1), c.getString(7) ?: ""))
+                    built[id] = buildSearchText(c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getString(5) ?: "", c.getString(6) ?: "")
+                }
+            }
+            if (batch.isEmpty()) break
+            batchNo++
+            var batchChanged = 0
+            sdb.beginTransaction()
+            try {
+                for ((id, uri, old) in batch) {
+                    lastRowId = id
+                    val st = built[id] ?: continue
+                    if (st != old) { sdb.execSQL("UPDATE photos SET searchText = ? WHERE contentUri = ?", arrayOf<Any>(st, uri)); n++; batchChanged++ }
+                }
+                sdb.setTransactionSuccessful()
+            } finally {
+                sdb.endTransaction()
+            }
+            if (batchChanged > 0) AppLogger.i("TextNormalizer", "SEARCH_TEXT_REBUILD_BATCH: refresh ($reason) batch $batchNo: ${batch.size} rows, $batchChanged updated (batch size $batchSize, NEEDS APPROVAL)")
+            if (batch.size < batchSize) break
         }
         if (n > 0) AppLogger.i("TextNormalizer", "SEARCH_TEXT_REFRESHED: $n photos ($reason)")
         return n

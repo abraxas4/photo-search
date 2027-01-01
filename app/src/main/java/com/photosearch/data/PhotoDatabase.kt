@@ -291,30 +291,52 @@ abstract class PhotoDatabase : RoomDatabase() {
         val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 10->11 STARTED =====")
+                // v1.0.22: streamed by rowid ranges in batches (Limits.SEARCH_TEXT_REBUILD_BATCH_ROWS). Each batch is read,
+                // updated and released before the next one, so new searchText values are never all held in memory
+                // (v1.0.21 collected every changed value in a list; ~6x the OCR text).
+                val batchSize = com.photosearch.utils.Limits.SEARCH_TEXT_REBUILD_BATCH_ROWS
                 var rows = 0
                 var updated = 0
                 var digitHangul = 0
-                val pending = ArrayList<Pair<Long, String>>()
-                database.query("SELECT rowid, ocrText, locationTags, landmarkTags, personNames, dateTags, searchText FROM photos").use { c ->
-                    while (c.moveToNext()) {
-                        rows++
-                        val ocr = c.getString(1) ?: ""
-                        val loc = c.getString(2) ?: ""
-                        val lm = c.getString(3) ?: ""
-                        val pn = c.getString(4) ?: ""
-                        val dt = c.getString(5) ?: ""
-                        val old = c.getString(6) ?: ""
-                        val st = com.photosearch.utils.TextNormalizer.buildSearchText(ocr, loc, lm, pn, dt)
-                        val all = "$ocr $loc $lm $pn $dt"
-                        if (com.photosearch.utils.TextNormalizer.joinDigitHangul(all) != all || com.photosearch.utils.TextNormalizer.splitDigitHangul(all) != all) digitHangul++
-                        if (st != old) pending.add(c.getLong(0) to st)
+                var lastRowId = -1L
+                var batchNo = 0
+                while (true) {
+                    val ids = ArrayList<Long>()
+                    val texts = ArrayList<String?>()
+                    database.query(
+                        "SELECT rowid, ocrText, locationTags, landmarkTags, personNames, dateTags, searchText FROM photos WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                        arrayOf<Any>(lastRowId, batchSize)
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            rows++
+                            val id = c.getLong(0)
+                            lastRowId = id
+                            val ocr = c.getString(1) ?: ""
+                            val loc = c.getString(2) ?: ""
+                            val lm = c.getString(3) ?: ""
+                            val pn = c.getString(4) ?: ""
+                            val dt = c.getString(5) ?: ""
+                            val old = c.getString(6) ?: ""
+                            val st = com.photosearch.utils.TextNormalizer.buildSearchText(ocr, loc, lm, pn, dt)
+                            val all = "$ocr $loc $lm $pn $dt"
+                            if (com.photosearch.utils.TextNormalizer.joinDigitHangul(all) != all) digitHangul++
+                            ids.add(id)
+                            texts.add(if (st != old) st else null)
+                        }
                     }
+                    if (ids.isEmpty()) break
+                    batchNo++
+                    var batchUpdated = 0
+                    for (k in ids.indices) {
+                        val st = texts[k] ?: continue
+                        database.execSQL("UPDATE photos SET searchText = ? WHERE rowid = ?", arrayOf<Any>(st, ids[k]))
+                        updated++
+                        batchUpdated++
+                    }
+                    com.photosearch.utils.AppLogger.i("PhotoDatabase", "SEARCH_TEXT_REBUILD_BATCH: migration 10->11 batch $batchNo: ${ids.size} rows (rowid<=$lastRowId), $batchUpdated updated (batch size $batchSize, NEEDS APPROVAL)")
+                    if (ids.size < batchSize) break
                 }
-                for ((id, st) in pending) {
-                    database.execSQL("UPDATE photos SET searchText = ? WHERE rowid = ?", arrayOf<Any>(st, id))
-                    updated++
-                }
-                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 10->11 COMPLETED: searchText rebuilt for $updated of $rows rows from stored columns (stored text unchanged); $digitHangul rows have digit-Hangul boundaries (joined/spaced forms added to searchText only) =====")
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 10->11 COMPLETED: searchText rebuilt for $updated of $rows rows from stored columns (stored text unchanged); $digitHangul rows have spaced digit-Hangul (joined form added to searchText only); $batchNo batches =====")
             }
         }
 
@@ -346,6 +368,8 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
             _restoreUiState.value = false
             if (notifyScreens) _dbEpoch.value = _dbEpoch.value + 1
+            // v1.0.22: target-gen observers are notified only now, after the lock is released and dbEpoch changed.
+            com.photosearch.utils.IndexPrefs.publishAfterRestore()
             com.photosearch.utils.AppLogger.i("PhotoDatabase", "FACE_DB_RESTORE_UNLOCKED: DB open unlocked (screens notified=$notifyScreens, epoch=${_dbEpoch.value})")
         }
 
@@ -408,6 +432,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                 throw DatabaseBusyException("DB restore in progress")
             }
             // Not open yet and no restore: open (migration + pre-migration backup) on a background thread, then use it.
+            // People screen callers use Dispatchers.IO (v1.0.22) so the UI thread does not reach this path.
             com.photosearch.utils.AppLogger.w("PhotoDatabase", "DB_OPEN_OFFLOADED_FROM_MAIN_THREAD: getInstance() on the main thread while the DB is not open; opening on a background thread")
             val err = arrayOfNulls<Throwable>(1)
             val t = Thread({
@@ -437,10 +462,12 @@ abstract class PhotoDatabase : RoomDatabase() {
          */
         fun openAfterRestore(context: Context) {
             try {
-                synchronized(this) {
-                    if (INSTANCE == null) INSTANCE = buildInstance(context)
+                val inst = synchronized(this) {
+                    INSTANCE ?: buildInstance(context).also { INSTANCE = it }
                 }
-                com.photosearch.utils.AppLogger.i("PhotoDatabase", "FACE_DB_RESTORE_OPENED_IN_BACKGROUND: restored DB opened (migration if needed) on the restore thread before unlocking")
+                // v1.0.22: Room opens lazily; touch the DB so migration + schema check really run here on the restore thread.
+                val v = inst.openHelper.writableDatabase.version
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "FACE_DB_RESTORE_OPENED_IN_BACKGROUND: restored DB opened and migrated if needed on the restore thread before unlocking (version=$v)")
             } catch (e: Exception) {
                 com.photosearch.utils.AppLogger.e("PhotoDatabase", "FACE_DB_RESTORE_OPEN_FAILED: ${e.javaClass.simpleName}: ${e.message}", e)
             }

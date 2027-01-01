@@ -143,7 +143,8 @@ class V1021FixesTest {
         sdb.query("SELECT ocrText, searchText FROM photos WHERE contentUri = 'm'").use { c ->
             assertTrue(c.moveToFirst())
             assertEquals("2024제주 여행", c.getString(0))
-            assertTrue(c.getString(1).contains("2024 제주"))
+            // v1.0.22: the spaced digit-Hangul form is no longer derived (it caused dog -> "3개" matches).
+            assertFalse(c.getString(1).contains("2024 제주"))
         }
         runBlocking { assertEquals(setOf("m"), uris("2024 제주")) }
     }

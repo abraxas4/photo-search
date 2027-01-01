@@ -18,6 +18,7 @@ import com.photosearch.repository.MediaStoreReader
 import com.photosearch.repository.PhotoRepository
 import com.photosearch.worker.IndexingWorker
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -90,7 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 context = application
             )
             
-            _uiState.value = _uiState.value.copy(mlInitialized = true)
+            _uiState.update { it.copy(mlInitialized = true) }
 
             // v1.0.11: country aliases (uk, gbr, 영국, ...) for already indexed photos, once, without re-indexing
             viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -102,9 +103,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 try {
                     PhotoDatabase.dbEpoch.collectLatest { epoch ->
+                    try {
                     if (epoch > 0) com.photosearch.utils.AppLogger.i("MainViewModel", "DB_REOPENED_AFTER_RESTORE: main screen re-subscribes indexed count (epoch=$epoch)")
                     repo.getIndexedCount().collectLatest { count ->
-                        _uiState.value = _uiState.value.copy(indexedCount = count)
+                        _uiState.update { it.copy(indexedCount = count) }
+                    }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        com.photosearch.utils.AppLogger.w("MainViewModel", "DB_OBSERVE_RETRY_ON_NEXT_EPOCH: indexed count (epoch=$epoch): ${e.javaClass.simpleName}: ${e.message}")
                     }
                     }
                 } catch (e: Exception) {
@@ -115,9 +122,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Observe location/landmark re-scan progress (photos with rescanned = 1)
             viewModelScope.launch {
                 try {
-                    PhotoDatabase.dbEpoch.collectLatest { _ ->
+                    PhotoDatabase.dbEpoch.collectLatest { ep ->
+                    try {
                     repo.getRescannedCount().collectLatest { count ->
-                        _uiState.value = _uiState.value.copy(rescannedCount = count)
+                        _uiState.update { it.copy(rescannedCount = count) }
+                    }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        com.photosearch.utils.AppLogger.w("MainViewModel", "DB_OBSERVE_RETRY_ON_NEXT_EPOCH: re-scan count (epoch=$ep): ${e.javaClass.simpleName}: ${e.message}")
                     }
                     }
                 } catch (e: Exception) {
@@ -129,10 +142,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 try {
                     com.photosearch.utils.IndexPrefs.targetFlow(application).collectLatest { gen ->
-                        _uiState.value = _uiState.value.copy(fullTargetGen = gen)
-                        if (gen > 0) PhotoDatabase.dbEpoch.collectLatest { _ ->
-                            repo.observeCountAtGen(gen).collectLatest { done ->
-                                _uiState.value = _uiState.value.copy(fullDoneCount = done)
+                        _uiState.update { it.copy(fullTargetGen = gen) }
+                        if (gen > 0) PhotoDatabase.dbEpoch.collectLatest { ep ->
+                            // v1.0.22: a failure (e.g. DB busy during a restore) ends only this epoch's collection;
+                            // the next dbEpoch re-subscribes instead of killing the progress observer until restart.
+                            try {
+                                repo.observeCountAtGen(gen).collectLatest { done ->
+                                    _uiState.update { it.copy(fullDoneCount = done) }
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                com.photosearch.utils.AppLogger.w("MainViewModel", "DB_OBSERVE_RETRY_ON_NEXT_EPOCH: full re-index progress gen $gen (epoch=$ep): ${e.javaClass.simpleName}: ${e.message}")
                             }
                         }
                     }
@@ -171,28 +192,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repo
         } catch (e: Exception) {
             android.util.Log.e("MainViewModel", "Failed to initialize ViewModel", e)
-            _uiState.value = _uiState.value.copy(
+            _uiState.update { it.copy(
                 mlInitError = "Initialization failed: ${e.message}"
-            )
+            ) }
             null
         }
     }
     
     fun updateSearchQuery(query: String) {
-        _uiState.value = _uiState.value.copy(searchQuery = query)
+        _uiState.update { it.copy(searchQuery = query) }
         loadPhotos()
     }
     
     fun updateFilterType(filterType: FilterType) {
-        _uiState.value = _uiState.value.copy(filterType = filterType)
+        _uiState.update { it.copy(filterType = filterType) }
         loadPhotos()
     }
     
     fun setStoragePermissionGranted(granted: Boolean, hasFullAccess: Boolean = true) {
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { it.copy(
             hasStoragePermission = granted,
             hasFullAccess = hasFullAccess
-        )
+        ) }
         if (granted) {
             loadPhotos()
             updateTotalPhotos()
@@ -201,9 +222,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (com.photosearch.utils.BatteryUtils.shouldIndexBasedOnBattery(getApplication())) {
                 startIndexing()
             } else {
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { it.copy(
                     indexingStatus = "Waiting: battery below 50% and not charging"
-                )
+                ) }
             }
         }
     }
@@ -217,9 +238,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 
                 // Check battery first
                 if (!com.photosearch.utils.BatteryUtils.shouldIndexBasedOnBattery(getApplication())) {
-                    _uiState.value = _uiState.value.copy(
+                    _uiState.update { it.copy(
                         indexingStatus = "Cannot start: battery below 50% and not charging"
-                    )
+                    ) }
                     return@launch
                 }
                 
@@ -243,7 +264,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 
                 com.photosearch.utils.AppLogger.i("MainViewModel", "Indexing work enqueued (foreground worker, battery-not-low constraint)")
-                _uiState.value = _uiState.value.copy(indexingStatus = "Starting...")
+                _uiState.update { it.copy(indexingStatus = "Starting...") }
             } catch (e: Exception) {
                 com.photosearch.utils.AppLogger.e("MainViewModel", "START_FAILED: ${e.javaClass.simpleName}: ${e.message}", e)
             }
@@ -258,7 +279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val allImages = mediaReader.getAllImages()
                 com.photosearch.utils.AppLogger.i("MainViewModel", "Found ${allImages.size} total photos")
-                _uiState.value = _uiState.value.copy(totalPhotos = allImages.size)
+                _uiState.update { it.copy(totalPhotos = allImages.size) }
             } catch (e: Exception) {
                 com.photosearch.utils.AppLogger.e("MainViewModel", "Error getting total photos", e)
             }
@@ -267,9 +288,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     
     /** Opens the swipeable detail view on the current result list (snapshot, same order as the grid). */
     fun selectPhoto(photo: PhotoEntity?) {
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { it.copy(
             detail = photo?.let { DetailPager.open(_uiState.value.photos, it) { p -> p.contentUri } }
-        )
+        ) }
     }
 
     /** Index Now: full re-index of every photo (resumable). New photos keep being indexed automatically. */
@@ -332,7 +353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         com.photosearch.utils.AppLogger.d("MainViewModel", "RESULTS_DEBOUNCED: n_updates=$n coalesced into 1 for $label (RESULTS_DEBOUNCE_MS=${ResultListDebounce.RESULTS_DEBOUNCE_MS})")
                     }
                 }.collect { photos ->
-                    _uiState.value = _uiState.value.copy(photos = photos)
+                    _uiState.update { it.copy(photos = photos) }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -362,10 +383,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     
-                    _uiState.value = _uiState.value.copy(
+                    _uiState.update { it.copy(
                         isIndexing = isIndexing,
                         indexingStatus = status
-                    )
+                    ) }
                 }
         }
     }
