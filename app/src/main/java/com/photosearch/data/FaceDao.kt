@@ -54,6 +54,19 @@ interface FaceDao {
     """)
     suspend fun getMoveExcludedConfirmedFaceIds(): List<Long>
 
+    /**
+     * v1.0.20: confirmed faces whose LATEST provenance is still 'legacy_confirmed' (confirmed before v1.0.16,
+     * seeded by migration 6->7, never re-confirmed by the user since). They are not reclassify anchors until
+     * the user confirms them again ('본인 맞음' writes source 'manual').
+     */
+    @Query("""
+        SELECT f.id FROM faces f
+        INNER JOIN face_assignments a ON a.faceId = f.id
+        INNER JOIN (SELECT faceId, MAX(id) AS maxId FROM face_assignments GROUP BY faceId) l ON a.id = l.maxId
+        WHERE f.confirmed = 1 AND a.source = 'legacy_confirmed'
+    """)
+    suspend fun getLegacyConfirmedFaceIds(): List<Long>
+
     @Query("UPDATE faces SET orphaned = 1 WHERE id = :faceId")
     suspend fun markFaceOrphaned(faceId: Long)
 
@@ -205,7 +218,23 @@ interface FaceDao {
         ), '')
         WHERE contentUri = :uri
     """)
-    suspend fun refreshPersonNames(uri: String)
+    suspend fun refreshPersonNamesOnly(uri: String)
+
+    @Query("SELECT ocrText, locationTags, landmarkTags, personNames, dateTags FROM photos WHERE contentUri = :uri")
+    suspend fun getSearchSourceRow(uri: String): SearchSourceRow?
+
+    @Query("UPDATE photos SET searchText = :searchText WHERE contentUri = :uri")
+    suspend fun updateSearchText(uri: String, searchText: String)
+
+    /**
+     * v1.0.20: re-computes photos.personNames and the search-only photos.searchText, so a renamed person
+     * "Tom아빠" is indexed both attached and split ("Tom 아빠") and is found by "tom".
+     */
+    suspend fun refreshPersonNames(uri: String) {
+        refreshPersonNamesOnly(uri)
+        val r = getSearchSourceRow(uri) ?: return
+        updateSearchText(uri, com.photosearch.utils.TextNormalizer.buildSearchText(r.ocrText, r.locationTags, r.landmarkTags, r.personNames, r.dateTags))
+    }
 }
 
 data class FaceEmbeddingRow(
@@ -217,3 +246,5 @@ data class FaceEmbeddingRow(
     val orphaned: Int = 0,
     val photoGen: Int
 )
+
+data class SearchSourceRow(val ocrText: String, val locationTags: String, val landmarkTags: String, val personNames: String, val dateTags: String)

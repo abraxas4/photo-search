@@ -28,7 +28,9 @@ data class PhotoEntity(
     // v1.0.8: full re-index generation this photo was last fully indexed with (OCR, YOLO, EXIF, landmarks,
     // faces). "Index Now" raises the target generation; photos below it are re-indexed one by one, so a
     // killed worker resumes where it stopped.
-    val indexGen: Int = 0
+    val indexGen: Int = 0,
+    // v1.0.20: search-only text (original columns + Latin<->Hangul split forms). Never displayed.
+    val searchText: String = ""
 )
 
 @Entity(tableName = "photos_fts")
@@ -41,7 +43,8 @@ data class PhotoFtsEntity(
     val locationTags: String,
     val dateTags: String,
     val landmarkTags: String,
-    val personNames: String
+    val personNames: String,
+    val searchText: String
 )
 
 data class PhoneNumber(

@@ -223,7 +223,7 @@ object DbBackup {
     }
 
     /** Current DB schema version (Room). Backups with a higher user_version cannot be opened by this app. */
-    const val CURRENT_DB_VERSION = 9
+    const val CURRENT_DB_VERSION = 10
 
     /**
      * v1.0.19: cancels the unique indexing work and blocks until no work with that name is RUNNING/ENQUEUED/BLOCKED.
@@ -237,14 +237,22 @@ object DbBackup {
         }
         return try {
             wm.cancelUniqueWork(IndexingWorker.WORK_NAME).result.get()
+            var loggedWaitingRun = false
             while (true) {
                 val infos = wm.getWorkInfosForUniqueWork(IndexingWorker.WORK_NAME).get()
                 val active = infos.filter {
                     it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED
                 }
-                if (active.isEmpty()) {
-                    AppLogger.i("DbBackup", "FACE_DB_RESTORE_WORKERS_STOPPED: indexing work stopped after cancel (${infos.joinToString { it.state.name }})")
+                // v1.0.20: WorkManager can mark cancelled work as finished while doWork is still running; also wait
+                // until no doWork execution is active in this process.
+                val running = IndexingWorker.activeRuns.get()
+                if (active.isEmpty() && running == 0) {
+                    AppLogger.i("DbBackup", "FACE_DB_RESTORE_WORKERS_STOPPED: indexing work stopped after cancel (states=${infos.joinToString { it.state.name }}, activeRuns=0)")
                     return true
+                }
+                if (active.isEmpty() && !loggedWaitingRun) {
+                    loggedWaitingRun = true
+                    AppLogger.i("DbBackup", "FACE_DB_RESTORE_WORKERS_STOPPED: WorkManager reports no active work but $running doWork execution(s) still running; waiting for them to finish")
                 }
                 // Still finishing its current photo: keep waiting (no time limit added).
                 Thread.sleep(200)
@@ -331,14 +339,35 @@ object DbBackup {
             AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: backup failed integrity check: $check")
             return false
         }
-        return try {
+        // v1.0.20: one restore at a time.
+        if (!restoreMutex.tryLock()) {
+            AppLogger.w("DbBackup", "FACE_DB_RESTORE_FAILED: another restore is already running; refused")
+            return false
+        }
+        restoreClosed = false
+        var result = false
+        try {
+            result = restoreLocked(context, backupFile, dbName)
+        } finally {
+            // Unlock first, then re-subscribe screens (only if the old instance was closed).
+            if (PhotoDatabase.isRestoreInProgress) PhotoDatabase.endRestore(notifyScreens = restoreClosed)
+            restoreMutex.unlock()
+        }
+        return result
+    }
+
+    private fun restoreLocked(context: Context, backupFile: File, dbName: String): Boolean {
+        try {
             // v1.0.19: cancel the indexing worker and WAIT until it has really stopped before closing/swapping the DB
             // (cancelUniqueWork only requests cancellation). If it does not stop, the restore is refused.
             if (!cancelIndexingAndWait(context.applicationContext)) {
                 AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: indexing worker did not stop after cancel; restore refused to avoid writing into a swapped DB")
                 return false
             }
-            PhotoDatabase.closeInstance()
+            // v1.0.20: lock DB opens BEFORE closing, so no screen/worker can reopen the DB while the file is swapped.
+            PhotoDatabase.beginRestore()
+            PhotoDatabase.closeInstanceForRestore()
+            restoreClosed = true
             val liveFile = context.getDatabasePath(dbName)
             liveFile.parentFile?.mkdirs()
             if (liveFile.exists() && liveFile.length() > 0L) {
@@ -353,9 +382,29 @@ object DbBackup {
                     liveFile.copyTo(safety, overwrite = true)
                 }
             }
-            backupFile.copyTo(liveFile, overwrite = true)
+            // v1.0.20: atomic swap: copy to a temp file in the same directory, fsync, then rename over the live DB.
             File(liveFile.path + "-wal").delete()
             File(liveFile.path + "-shm").delete()
+            val tmp = File(liveFile.parentFile, liveFile.name + ".restore_tmp")
+            java.io.FileInputStream(backupFile).use { ins ->
+                java.io.FileOutputStream(tmp).use { out ->
+                    ins.copyTo(out)
+                    out.flush()
+                    out.fd.sync()
+                }
+            }
+            try {
+                java.nio.file.Files.move(tmp.toPath(), liveFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: Exception) {
+                AppLogger.w("DbBackup", "FACE_DB_RESTORE_SWAPPED: atomic move failed (${e.javaClass.simpleName}); falling back to rename")
+                if (!tmp.renameTo(liveFile)) {
+                    tmp.copyTo(liveFile, overwrite = true)
+                    tmp.delete()
+                }
+            }
+            File(liveFile.path + "-wal").delete()
+            File(liveFile.path + "-shm").delete()
+            AppLogger.i("DbBackup", "FACE_DB_RESTORE_SWAPPED: ${backupFile.name} swapped in atomically (${liveFile.length()} bytes)")
             val postCheck = verifyBackupFile(liveFile, expectedVersion = null, expectedFaceCount = null)
             if (postCheck != null) {
                 AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: restored DB failed integrity check: $postCheck")
@@ -367,12 +416,15 @@ object DbBackup {
             AppLogger.i("DbBackup", "FACE_DB_RESTORE_PREFS: synced full_reindex_target_gen=$restoredMaxGen and reset cheap backfill flags")
             FaceIndex.resetCacheIfInitialized()
             AppLogger.i("DbBackup", "FACE_DB_RESTORE: restored ${backupFile.name} (${liveFile.length()} bytes) to $dbName")
-            true
+            return true
         } catch (e: Exception) {
             AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: ${e.javaClass.simpleName}: ${e.message}", e)
-            false
+            return false
         }
     }
+
+    private val restoreMutex = java.util.concurrent.locks.ReentrantLock()
+    @Volatile private var restoreClosed = false
 
     private data class DbMeta(val userVersion: Int, val faceCount: Int)
 

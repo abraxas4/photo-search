@@ -27,13 +27,27 @@ class IndexingWorker(
     
     companion object {
         const val WORK_NAME = "photo_indexing"
+        /** v1.0.20: number of doWork executions currently running in this process. */
+        val activeRuns = java.util.concurrent.atomic.AtomicInteger(0)
         const val NOTIFICATION_CHANNEL_ID = "photo_indexing"
         const val NOTIFICATION_ID = 1001
         private const val BATCH_SIZE = 10
         private const val RESCAN_LOG_EVERY = 25
     }
     
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result {
+        // v1.0.20: count real executions so a restore can wait until the worker code has actually finished
+        // (WorkManager may report CANCELLED while the coroutine is still running).
+        activeRuns.incrementAndGet()
+        try {
+            return doWorkInternal()
+        } finally {
+            activeRuns.decrementAndGet()
+        }
+    }
+
+    private suspend fun doWorkInternal(): Result = withContext(Dispatchers.IO) {
+        try { com.photosearch.utils.UpdateGuard.awaitReady() } catch (e: Exception) { com.photosearch.utils.AppLogger.w("IndexingWorker", "UPDATE_CHECK wait failed: ${e.message}") }
         val runAttemptCount = runAttemptCount
         com.photosearch.utils.AppLogger.i("IndexingWorker", "===== INDEXING STARTED (attempt $runAttemptCount, run ID: ${id}) =====")
         

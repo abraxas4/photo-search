@@ -75,6 +75,12 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
         try { faces.merge(from, into) } catch (e: Exception) { AppLogger.e("People", "merge failed", e) }
     }
 
+    /** v1.0.20: anchor count per named person (same rules as reclassify). */
+    suspend fun anchorCounts(): Map<Long, Int> = withContext(Dispatchers.IO) { try { faces.anchorCountsByPerson() } catch (e: Exception) { AppLogger.e("People", "anchor count failed", e); emptyMap() } }
+
+    /** v1.0.20: legacy confirmed faces for the re-check dialog. */
+    suspend fun legacyFaces(): List<FaceIndex.LegacyConfirmedFace> = withContext(Dispatchers.IO) { try { faces.legacyConfirmedFaces() } catch (e: Exception) { AppLogger.e("People", "legacy list failed", e); emptyList() } }
+
     fun confirmFace(faceId: Long, done: () -> Unit = {}) = viewModelScope.launch {
         try { faces.confirmFace(faceId); done() } catch (e: Exception) { AppLogger.e("People", "confirm failed", e) }
     }
@@ -228,6 +234,11 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     var reclassifyPlan by remember { mutableStateOf<FaceIndex.ReclassifyPlan?>(null) }
     var reclassifying by remember { mutableStateOf(false) }
     var showBackups by remember { mutableStateOf(false) }
+    var anchorCounts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
+    var showLegacy by remember { mutableStateOf(false) }
+    var legacyList by remember { mutableStateOf<List<FaceIndex.LegacyConfirmedFace>>(emptyList()) }
+    var legacyRefresh by remember { mutableStateOf(0) }
+    LaunchedEffect(people, legacyRefresh) { anchorCounts = vm.anchorCounts() }
     var backupsRefreshKey by remember { mutableStateOf(0) }
     var confirmRestore by remember { mutableStateOf<java.io.File?>(null) }
     var pendingExportFile by remember { mutableStateOf<java.io.File?>(null) }
@@ -285,6 +296,9 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                 title = { Text("People (${people.size})") },
                 navigationIcon = { IconButton(onClick = onBackClick) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") } },
                 actions = {
+                    TextButton(onClick = {
+                        scope.launch { legacyList = vm.legacyFaces(); showLegacy = true }
+                    }) { Text("이전 확인 점검") }
                     TextButton(onClick = { showBackups = true }) { Text("백업") }
                     TextButton(enabled = !reclassifying, onClick = {
                         reclassifying = true
@@ -326,6 +340,9 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (p.name == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                             Text("사진 ${p.photoCount}장", style = MaterialTheme.typography.bodySmall)
+                            if (p.name != null && !p.isUnsorted && anchorCounts[p.id] == 0) {
+                                Text("기준 얼굴 없음", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
@@ -401,6 +418,9 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                     if (rp.skippedNoAnchor > 0 || rp.peopleWithAnchors < 2) {
                         Text("확인된 기준 얼굴이 없는 사람(${rp.skippedNoAnchor}명)으로는 얼굴이 옮겨지지 않아요. 섞인 두 사람 모두 '본인 맞음'을 먼저 지정해 주세요.", style = MaterialTheme.typography.bodySmall)
                     }
+                    if (rp.legacyAnchorsExcluded > 0) {
+                        Text("이전 버전에서 확인된 얼굴 ${rp.legacyAnchorsExcluded}개는 기준에서 제외했어요. 위의 '이전 확인 점검'에서 다시 확인해 주세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                     if (rp.deferredMovesNoAnchor > 0) {
                         val namesHint = if (rp.deferredNoAnchorNames.isNotEmpty()) " (${rp.deferredNoAnchorNames.joinToString(", ")})" else ""
                         Text("재색인에서 보류된 이동 ${rp.deferredMovesNoAnchor}건이 기준 얼굴 없는 인물에 남아 있어요$namesHint. 해당 인물의 얼굴에서 '본인 맞음'을 지정하면 제안에 표시돼요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -443,6 +463,34 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                 }) { Text("${acceptedIds.size}개 적용") }
             },
             dismissButton = { TextButton(onClick = { reclassifyPlan = null }) { Text("취소") } }
+        )
+    }
+
+    if (showLegacy) {
+        AlertDialog(
+            onDismissRequest = { showLegacy = false },
+            title = { Text("이전 버전 확인 얼굴 점검 (${legacyList.size}개)") },
+            text = {
+                Column {
+                    Text("예전 버전에서 '확인'으로 넘어온 얼굴이에요. 다시 확인하기 전에는 재분류 기준으로 쓰지 않아요. 본인이 맞으면 '본인 맞음'을 누르세요.", style = MaterialTheme.typography.bodySmall)
+                    if (legacyList.isEmpty()) Text("다시 확인할 이전 확인 얼굴이 없어요.", style = MaterialTheme.typography.bodySmall)
+                    LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(legacyList, key = { it.faceId }) { lf ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FaceThumb(lf.faceId, vm, 48.dp)
+                                Text((lf.personName ?: "이름 없음") + if (lf.orphaned) " (다시 검출 안 됨)" else "", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                TextButton(onClick = {
+                                    vm.confirmFace(lf.faceId) {
+                                        legacyList = legacyList.filter { it.faceId != lf.faceId }
+                                        legacyRefresh++
+                                    }
+                                }) { Text("본인 맞음") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLegacy = false }) { Text("닫기") } }
         )
     }
 

@@ -14,6 +14,31 @@ object UpdateGuard {
     private const val KEY_HOLD = "full_reindex_hold_after_update"
     private const val KEY_HOLD_REMAINING = "full_reindex_hold_remaining"
 
+    private val ready = java.util.concurrent.CountDownLatch(1)
+
+    /**
+     * v1.0.20: runs [onAppStart] on a background thread. Application.onCreate runs on the main thread, and the
+     * check opens the DB (migration + pre-migration backup), which must not run on the main thread.
+     * The indexing worker calls [awaitReady] before deciding whether the full re-index is held.
+     */
+    fun startInBackground(context: Context) {
+        val app = context.applicationContext
+        Thread({
+            try {
+                onAppStart(app)
+            } catch (e: Exception) {
+                AppLogger.e("UpdateGuard", "UPDATE_CHECK failed: ${e.message}", e)
+            } finally {
+                ready.countDown()
+            }
+        }, "update-guard").start()
+    }
+
+    /** Waits until the background update check has finished (no time limit added). */
+    fun awaitReady() {
+        ready.await()
+    }
+
     /** Call once from Application.onCreate (before any worker runs). */
     fun onAppStart(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

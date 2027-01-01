@@ -10,7 +10,7 @@ class PhotoSearchApplication : Application() {
         // Initialize logger with global exception handler
         AppLogger.initialize(this)
         AppLogger.i("PhotoSearchApplication", "Application started")
-        try { com.photosearch.utils.UpdateGuard.onAppStart(this) }
-        catch (e: Exception) { AppLogger.e("PhotoSearchApplication", "UPDATE_CHECK failed: ${e.message}", e) }
+        // v1.0.20: the update check opens the DB, so it runs off the main thread; workers wait for it (UpdateGuard.awaitReady).
+        com.photosearch.utils.UpdateGuard.startInBackground(this)
     }
 }

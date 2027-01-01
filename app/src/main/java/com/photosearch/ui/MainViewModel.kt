@@ -50,10 +50,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     
-    private val repository: PhotoRepository?
+    @Volatile private var repository: PhotoRepository? = null
     private val workManager = WorkManager.getInstance(application)
     
     init {
+        // v1.0.20: opening the DB (migration + pre-migration backup) must not run on the main thread.
+        viewModelScope.launch(Dispatchers.IO) { initRepository(getApplication()) }
+    }
+
+    private fun initRepository(application: Application) {
         repository = try {
             val database = PhotoDatabase.getInstance(application)
             val textRecognizer = TextRecognizer()

@@ -127,6 +127,8 @@ object CountryAliases {
             }
         }
         prefs.edit().putInt(PREF, TABLE_VERSION).apply()
+        // v1.0.20: keep the search-only searchText in sync with changed location tags.
+        try { com.photosearch.utils.TextNormalizer.refreshSearchText(db, "country aliases") } catch (e: Exception) { AppLogger.w("TextNormalizer", "SEARCH_TEXT_REFRESH failed: ${e.message}") }
         AppLogger.i("CountryAliases", "COUNTRY_ALIAS_APPLIED: $changed of ${rows.size} photos with a place updated (table v$TABLE_VERSION, no re-index): " +
             perCountry.entries.joinToString(", ") { (c, n) -> "$c=$n (${t.aliases[c]?.first})" })
         if (unknown > 0) AppLogger.w("CountryAliases", "COUNTRY_ALIAS_UNKNOWN: $unknown photos whose country name is not in the table, left unchanged, e.g. ${unknownSamples.joinToString(" | ")}")

@@ -178,9 +178,11 @@ class V1019FixesTest {
 
     @Test
     fun scriptBoundarySplitAndSearch() = runBlocking {
-        assertEquals("LG 전자", TextNormalizer.normalize("LG전자"))
-        assertEquals("iPhone 으로", TextNormalizer.normalize("iPhone으로"))
-        assertEquals("2024 년", TextNormalizer.normalize("2024년"))
+        assertEquals("LG전자", TextNormalizer.normalize("LG전자")) // v1.0.20: stored/display text keeps the original
+        assertEquals("LG 전자", TextNormalizer.splitScriptBoundaries("LG전자"))
+        assertEquals("iPhone으로", TextNormalizer.normalize("iPhone으로"))
+        assertEquals("iPhone 으로", TextNormalizer.splitScriptBoundaries("iPhone으로"))
+        assertEquals("2024년", TextNormalizer.normalize("2024년")) // v1.0.20: digit-Hangul is not split
         assertEquals("LG 전자", TextNormalizer.normalize("LG 전자"))
         assertEquals("credit card", TextNormalizer.normalize("credit card"))
         val pDao = db.photoDao()
@@ -193,7 +195,7 @@ class V1019FixesTest {
         pDao.insertPhoto(photo("sb", "starbucks"))
         ctx.getSharedPreferences("indexing", Context.MODE_PRIVATE).edit().putInt("text_norm_backfill_version", 1).commit()
         TextNormalizer.applyToExisting(ctx, db)
-        assertEquals("LG 전자 서비스센터", pDao.getPhotoByUri("lg")!!.ocrText)
+        assertEquals("LG전자 서비스센터", pDao.getPhotoByUri("lg")!!.ocrText) // v1.0.20: original kept for display
         suspend fun uris(q: String) = repo.searchPhotosOnce(q).map { it.contentUri }.toSet()
         assertEquals(setOf("lg"), uris("LG"))
         assertEquals(setOf("lg"), uris("lg"))
@@ -202,7 +204,7 @@ class V1019FixesTest {
         assertEquals(setOf("car"), uris("car"))
         assertEquals(setOf("sb"), uris("starbucks"))
         // newly indexed text is split at index time too
-        pDao.insertPhoto(photo("kt", TextNormalizer.normalize("KT에서 온 문자")))
+        photo("kt", TextNormalizer.normalize("KT에서 온 문자")).let { pDao.insertPhoto(it.copy(searchText = TextNormalizer.buildSearchText(it.ocrText, it.locationTags, it.landmarkTags, it.personNames, it.dateTags))) }
         assertEquals(setOf("kt"), uris("kt"))
     }
 
@@ -239,7 +241,7 @@ class V1019FixesTest {
 
         val newer = File(ctx.cacheDir, "newer.db")
         backup.copyTo(newer, overwrite = true)
-        android.database.sqlite.SQLiteDatabase.openDatabase(newer.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.version = 10 }
+        android.database.sqlite.SQLiteDatabase.openDatabase(newer.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.version = 11 }
         assertNotNull(DbBackup.checkImportable(newer))
         assertNull(DbBackup.importBackupFromUri(ctx, Uri.fromFile(newer)))
         assertFalse(DbBackup.restoreBackup(ctx, newer))
@@ -249,9 +251,9 @@ class V1019FixesTest {
 
     @Test
     fun backupBeforeMigrationTargetsCurrentVersion9() {
-        assertEquals(9, DbBackup.CURRENT_DB_VERSION)
+        assertEquals(10, DbBackup.CURRENT_DB_VERSION)
         val src = File("src/main/java/com/photosearch/data/PhotoDatabase.kt").readText()
-        assertTrue(src.contains("backupBeforeMigrationIfNeeded(context.applicationContext, 9)"))
+        assertTrue(src.contains("backupBeforeMigrationIfNeeded(context.applicationContext, 10)"))
     }
 
     // ---- LOW: unfinished full reindex held after update ----

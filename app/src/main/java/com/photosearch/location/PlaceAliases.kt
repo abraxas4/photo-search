@@ -241,6 +241,8 @@ object PlaceAliases {
             }
         }
         prefs.edit().putInt(PREF, TABLE_VERSION).apply()
+        // v1.0.20: keep the search-only searchText in sync with changed location tags.
+        try { com.photosearch.utils.TextNormalizer.refreshSearchText(db, "place aliases") } catch (e: Exception) { AppLogger.w("TextNormalizer", "SEARCH_TEXT_REFRESH failed: ${e.message}") }
         AppLogger.i("PlaceAliases", "PLACE_ALIAS_APPLIED: updated $changed of ${rows.size} existing photos with modern city/district aliases (table v$TABLE_VERSION)")
         changed
     }

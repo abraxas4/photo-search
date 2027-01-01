@@ -224,8 +224,22 @@ class FaceIndex private constructor(private val context: Context) {
     )
 
     /** Adds every face of [personId] that is not yet counted (a person just got a name -> all its faces become evidence). */
+    /**
+     * v1.0.20: ONE shared filter for "this face counts as evidence" in every calculation (cluster cache / includeAll,
+     * merge preview, move plan, remove plan, cleanup preview): aligned (eyes found) and not orphaned
+     * (a confirmed face that was not re-detected is kept but never counted).
+     */
+    private fun isEvidence(f: FaceEntity): Boolean = f.aligned == 1 && f.orphaned == 0
+
+    private fun logOrphansExcluded(where: String, faces: List<FaceEntity>) {
+        val orphans = faces.filter { it.orphaned == 1 && it.aligned == 1 }
+        if (orphans.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_ORPHAN_EXCLUDED_FROM_CALC: $where skipped ${orphans.size} orphaned faces ${orphans.map { it.id }} (shared evidence filter)")
+    }
+
     private suspend fun includeAll(c: FaceClustering, personId: Long) {
-        for (f in dao.getFacesForPerson(personId)) if (f.orphaned == 0 && f.aligned == 1 && inCache.add(f.id)) c.add(personId, FaceClustering.fromBytes(f.embedding))
+        val all = dao.getFacesForPerson(personId)
+        logOrphansExcluded("includeAll person $personId", all)
+        for (f in all) if (isEvidence(f) && inCache.add(f.id)) c.add(personId, FaceClustering.fromBytes(f.embedding))
     }
 
     private fun cacheSubtract(c: FaceClustering, f: FaceEntity) {
@@ -345,6 +359,7 @@ class FaceIndex private constructor(private val context: Context) {
         var reindexKept = 0; var deferredMove = 0
         var autoAssign = 0; var joined = 0; var createdNew = 0; var rejectBlocked = 0
         var orphanReused = 0
+        var unalignedKept = 0
         var existingAssignmentChanged = false
 
         runInTransaction {
@@ -378,6 +393,26 @@ class FaceIndex private constructor(private val context: Context) {
                     continue
                 }
                 if (!f.aligned) {
+                    // v1.0.20: a matched existing UNCONFIRMED face whose eyes were not found this time is updated in place
+                    // (same row, same person, aligned=0) instead of leaving it and inserting a duplicate unsorted face.
+                    val prevUnaligned = unconfirmedMatches[di]
+                    if (prevUnaligned != null) {
+                        cacheSubtract(c, prevUnaligned)
+                        dao.updateFaceGeometry(
+                            faceId = prevUnaligned.id,
+                            left = f.left, top = f.top, right = f.right, bottom = f.bottom,
+                            embedding = FaceClustering.toBytes(f.embedding),
+                            aligned = 0
+                        )
+                        recordAssignment(
+                            faceId = prevUnaligned.id, personId = prevUnaligned.personId, source = "reindex",
+                            path = "REINDEX_UNALIGNED_KEPT", now = now, photoUri = uri,
+                            boxLeft = f.left, boxTop = f.top, boxRight = f.right, boxBottom = f.bottom
+                        )
+                        unalignedKept++
+                        AppLogger.i("FaceIndex", "FACE_REINDEX_UNALIGNED_UPDATED_IN_PLACE: $uri unconfirmed face ${prevUnaligned.id} (person ${prevUnaligned.personId}) matched detection $di by IoU=${"%.3f".format(matches[di]!!.iou)} but eyes not found this time; updated in place (aligned=0), no duplicate unsorted face")
+                        continue
+                    }
                     val bucket = unsortedBucket()
                     val newId = insertFace(uri, f, bucket, now)
                     recordAssignment(
@@ -500,7 +535,7 @@ class FaceIndex private constructor(private val context: Context) {
                 "FaceIndex",
                 "FACES_SUMMARY: $uri -> ${detected.size} faces (auto=$autoAssign, join=$joined, new=$createdNew, " +
                     "kept=$confirmedKept, orphanReused=$orphanReused, orphaned=$confirmedOrphaned, reindexKept=$reindexKept, deferredMove=$deferredMove, " +
-                    "unsorted=$unsorted, rejectBlocked=$rejectBlocked, deletedUnconfirmed=${toDeleteUnconfirmed.size})"
+                    "unsorted=$unsorted, unalignedKept=$unalignedKept, rejectBlocked=$rejectBlocked, deletedUnconfirmed=${toDeleteUnconfirmed.size})"
             )
         }
         namesForPhoto(uri)
@@ -632,7 +667,9 @@ class FaceIndex private constructor(private val context: Context) {
         val allPersons = dao.getAllPersons()
         val unnamedIds = allPersons.filter { it.name == null && it.unsorted == 0 }.map { it.id }.toHashSet()
         val otherNamedIds = allPersons.filter { it.id != personId && it.name != null && it.unsorted == 0 }.map { it.id }.toHashSet()
-        val allFaces = dao.getAllFaces().filter { it.aligned == 1 }
+        val allFacesRaw = dao.getAllFaces()
+        logOrphansExcluded("merge preview person $personId", allFacesRaw)
+        val allFaces = allFacesRaw.filter { isEvidence(it) }
         val targetFaces = allFaces.filter { it.personId == personId }
         if (targetFaces.isEmpty()) return@withLock MergePreviewPlan(personId, name, emptyList())
         val targetSum = sumOf(targetFaces.map { FaceClustering.fromBytes(it.embedding) })
@@ -743,9 +780,10 @@ class FaceIndex private constructor(private val context: Context) {
         val pickedE = FaceClustering.fromBytes(picked.embedding)
         val source = dao.getFacesForPerson(sourceId)
         val srcSum = FloatArray(pickedE.size)
-        source.filter { it.id != faceId && it.aligned == 1 }.forEach { f -> FaceClustering.fromBytes(f.embedding).forEachIndexed { i, v -> srcSum[i] += v } }
+        logOrphansExcluded("move plan face $faceId", source + dao.getFacesForPerson(targetId))
+        source.filter { it.id != faceId && isEvidence(it) }.forEach { f -> FaceClustering.fromBytes(f.embedding).forEachIndexed { i, v -> srcSum[i] += v } }
         val tgtSum = if (picked.aligned == 1) pickedE.copyOf() else FloatArray(pickedE.size)
-        dao.getFacesForPerson(targetId).filter { it.aligned == 1 }.forEach { f -> FaceClustering.fromBytes(f.embedding).forEachIndexed { i, v -> tgtSum[i] += v } }
+        dao.getFacesForPerson(targetId).filter { isEvidence(it) }.forEach { f -> FaceClustering.fromBytes(f.embedding).forEachIndexed { i, v -> tgtSum[i] += v } }
         val learned = FaceClustering.RejectModel.of(dao.getRejectsForPerson(targetId).map { FaceClustering.fromBytes(it.embedding) })
         val moves = ArrayList<Move>()
         moves.add(Move(faceId, picked.photoUri, FaceClustering.cosine(pickedE, srcSum), FaceClustering.cosine(pickedE, tgtSum), true))
@@ -753,6 +791,7 @@ class FaceIndex private constructor(private val context: Context) {
         var confirmedKept = 0; var closerToSource = 0; var belowGate = 0; var learnedSkip = 0; var unaligned = 0
         for (f in if (fromBucket || picked.aligned == 0) emptyList() else source) {
             if (f.id == faceId) continue
+            if (f.orphaned == 1) continue // v1.0.20: orphaned faces never move along
             if (f.confirmed == 1) { confirmedKept++; continue }
             if (f.aligned == 0) { unaligned++; continue }
             val e = FaceClustering.fromBytes(f.embedding)
@@ -853,13 +892,15 @@ class FaceIndex private constructor(private val context: Context) {
         val faces = dao.getFacesForPerson(person.id)
         val earlier = dao.getRejectsForPerson(person.id).map { FaceClustering.fromBytes(it.embedding) }
         val pickedE = FaceClustering.fromBytes(picked.embedding)
-        val rest = sumOf(faces.filter { it.id != faceId && it.aligned == 1 }.map { FaceClustering.fromBytes(it.embedding) })
+        logOrphansExcluded("remove plan face $faceId", faces)
+        val rest = sumOf(faces.filter { it.id != faceId && isEvidence(it) }.map { FaceClustering.fromBytes(it.embedding) })
         val removes = arrayListOf(Removal(faceId, picked.photoUri, FaceClustering.cosine(pickedE, rest), Float.NaN, true))
         var closer = 0; var belowGate = 0; var confirmed = 0; var unaligned = 0
         if (picked.aligned == 1) {
             val learned = FaceClustering.RejectModel.of(earlier + listOf(pickedE))
             for (g in faces) {
                 if (g.id == faceId) continue
+                if (g.orphaned == 1) continue // v1.0.20: orphaned faces are never proposed for removal
                 if (g.confirmed == 1) { confirmed++; continue }
                 if (g.aligned == 0) { unaligned++; continue }
                 val e = FaceClustering.fromBytes(g.embedding)
@@ -878,7 +919,9 @@ class FaceIndex private constructor(private val context: Context) {
         val person = dao.getPerson(personId) ?: return@withLock null
         if (person.unsorted == 1) return@withLock null
         val t0 = System.currentTimeMillis()
-        val faces = dao.getFacesForPerson(personId).filter { it.aligned == 1 }
+        val facesRaw = dao.getFacesForPerson(personId)
+        logOrphansExcluded("cleanup preview person $personId", facesRaw)
+        val faces = facesRaw.filter { isEvidence(it) }
         val es = faces.map { FaceClustering.fromBytes(it.embedding) }
         val center = FaceClustering.robustCenter(es, FaceConfig.FACE_AUTO_ASSIGN_SIM)
         if (es.size > FaceConfig.FACE_CLEANUP_SAMPLE) AppLogger.i("FaceIndex", "FACE_CLEANUP_SAMPLED: person $personId has ${es.size} faces; start searched among ${FaceConfig.FACE_CLEANUP_SAMPLE}")
@@ -1002,7 +1045,9 @@ class FaceIndex private constructor(private val context: Context) {
         val revision: Long = 0L,
         val deferredMovesTotal: Int = 0,
         val deferredMovesNoAnchor: Int = 0,
-        val deferredNoAnchorNames: List<String> = emptyList()
+        val deferredNoAnchorNames: List<String> = emptyList(),
+        /** v1.0.20: confirmed faces from older versions (legacy_confirmed) not used as anchors until re-confirmed. */
+        val legacyAnchorsExcluded: Int = 0
     )
 
     /**
@@ -1017,6 +1062,8 @@ class FaceIndex private constructor(private val context: Context) {
         val rejects = dao.getAllRejects().groupBy { it.personId }
         val ref = FaceClustering()
         val moveExcludedConfirmed = dao.getMoveExcludedConfirmedFaceIds().toHashSet()
+        val legacyConfirmed = dao.getLegacyConfirmedFaceIds().toHashSet()
+        var legacyExcludedTotal = 0
         val anchoredNamedIds = HashSet<Long>()
         val anchorsPerPerson = LinkedHashMap<Long, Pair<String, Int>>()
         var anchorsCount = 0
@@ -1029,7 +1076,13 @@ class FaceIndex private constructor(private val context: Context) {
             // are NOT anchors.
             val orphanAnchors = confirmedAll.filter { it.orphaned == 1 }
             val excludedAnchors = confirmedAll.filter { it.orphaned == 0 && it.id in moveExcludedConfirmed }
-            val confirmed = confirmedAll.filter { it.orphaned == 0 && it.id !in moveExcludedConfirmed }
+            // v1.0.20: legacy_confirmed faces (older versions) are not anchors until the user re-confirms them.
+            val legacyAnchors = confirmedAll.filter { it.orphaned == 0 && it.id !in moveExcludedConfirmed && it.id in legacyConfirmed }
+            legacyExcludedTotal += legacyAnchors.size
+            val confirmed = confirmedAll.filter { it.orphaned == 0 && it.id !in moveExcludedConfirmed && it.id !in legacyConfirmed }
+            if (legacyAnchors.isNotEmpty()) {
+                AppLogger.i("FaceIndex", "FACE_LEGACY_ANCHOR_EXCLUDED: person ${p.id} '${p.name}': ${legacyAnchors.size} legacy_confirmed faces ${legacyAnchors.map { it.id }} not used as anchors until the user re-confirms them (anchors left=${confirmed.size})")
+            }
             if (orphanAnchors.isNotEmpty() || excludedAnchors.isNotEmpty()) {
                 AppLogger.i(
                     "FaceIndex",
@@ -1102,7 +1155,7 @@ class FaceIndex private constructor(private val context: Context) {
         AppLogger.i(
             "FaceIndex",
             "FACE_RECLASSIFY_PREVIEW: anchors=$anchorsCount (${anchoredNamedIds.size} people, skippedNoAnchor=$skippedNoAnchor), " +
-                "proposed=${changes.size} (move=$moves, unassign=$unassigns), deferredTotal=$deferredTotal, deferredNoAnchor=$deferredNoAnchor, kept=$kept in ${System.currentTimeMillis() - t0} ms"
+                "proposed=${changes.size} (move=$moves, unassign=$unassigns), deferredTotal=$deferredTotal, deferredNoAnchor=$deferredNoAnchor, legacyExcluded=$legacyExcludedTotal, kept=$kept in ${System.currentTimeMillis() - t0} ms"
         )
         ReclassifyPlan(
             changes = changes,
@@ -1114,7 +1167,8 @@ class FaceIndex private constructor(private val context: Context) {
             revision = reindexRevision,
             deferredMovesTotal = deferredTotal,
             deferredMovesNoAnchor = deferredNoAnchor,
-            deferredNoAnchorNames = deferredNoAnchorNames.toList()
+            deferredNoAnchorNames = deferredNoAnchorNames.toList(),
+            legacyAnchorsExcluded = legacyExcludedTotal
         )
     }
 
@@ -1191,6 +1245,37 @@ class FaceIndex private constructor(private val context: Context) {
             "FACE_RECLASSIFY_APPLIED: applied=$applied of ${plan.changes.size} (${plan.changes.size - applied} unchecked, staleSkipped=$staleSkipped) in ${uris.size} photos"
         )
         applied
+    }
+
+    data class LegacyConfirmedFace(val faceId: Long, val personId: Long, val personName: String?, val photoUri: String, val orphaned: Boolean)
+
+    /** v1.0.20: confirmed faces carried over from older versions (latest provenance legacy_confirmed) for the re-check screen. */
+    suspend fun legacyConfirmedFaces(): List<LegacyConfirmedFace> = mutex.withLock {
+        val ids = dao.getLegacyConfirmedFaceIds().toHashSet()
+        val persons = dao.getAllPersons().associateBy { it.id }
+        val list = dao.getAllFaces().filter { it.id in ids && it.confirmed == 1 }
+            .map { LegacyConfirmedFace(it.id, it.personId, persons[it.personId]?.name, it.photoUri, it.orphaned == 1) }
+            .sortedWith(compareBy({ it.personName ?: "" }, { it.personId }, { it.faceId }))
+        AppLogger.i("FaceIndex", "FACE_LEGACY_REVIEW_LIST: ${list.size} legacy_confirmed faces shown for re-check")
+        list
+    }
+
+    /**
+     * v1.0.20: anchor count per named person, using the same anchor rules as planReclassify
+     * (confirmed, aligned, not orphaned, not move-excluded, not legacy_confirmed).
+     */
+    suspend fun anchorCountsByPerson(): Map<Long, Int> = mutex.withLock {
+        val moveExcluded = dao.getMoveExcludedConfirmedFaceIds().toHashSet()
+        val legacy = dao.getLegacyConfirmedFaceIds().toHashSet()
+        val persons = dao.getAllPersons().filter { it.unsorted == 0 && !it.name.isNullOrBlank() }
+        val faces = dao.getAllFaces()
+        val out = LinkedHashMap<Long, Int>()
+        for (p in persons) {
+            out[p.id] = faces.count { it.personId == p.id && it.confirmed == 1 && it.aligned == 1 && it.orphaned == 0 && it.id !in moveExcluded && it.id !in legacy }
+        }
+        val zero = out.filterValues { it == 0 }.keys
+        if (zero.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_PERSON_NO_ANCHOR: ${zero.size} named people have 0 anchor faces: $zero")
+        out
     }
 
     fun observePeople() = dao.observePeople()

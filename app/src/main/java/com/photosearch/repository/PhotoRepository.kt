@@ -190,7 +190,8 @@ class PhotoRepository(
         if (variants.isEmpty() && tagLabels.isEmpty()) return emptyList()
         // v1.0.18: Exclude raw JSON `tags` column from general LIKE (never match JSON keys like "label"/"confidence");
         // YOLO tag matches use exact `tagLabels` (`%"label":"<x>"%`) below.
-        val cols = listOf("ocrText", "locationTags", "dateTags", "landmarkTags", "personNames", "phoneNumbers")
+        // v1.0.20: searchText holds the Latin<->Hangul split forms; the display columns keep the original text.
+        val cols = listOf("ocrText", "locationTags", "dateTags", "landmarkTags", "personNames", "phoneNumbers", "searchText")
         val orClauses = ArrayList<String>()
         val args = ArrayList<Any>()
         for (v in variants) {
@@ -368,7 +369,8 @@ class PhotoRepository(
                 landmarkTags = mergedLandmarkTags,
                 rescanned = 1, // freshly indexed: EXIF + landmarks were just done, nothing to re-scan
                 personNames = personNames,
-                indexGen = gen
+                indexGen = gen,
+                searchText = TextNormalizer.buildSearchText(ocrText, locationTags, mergedLandmarkTags, personNames, dateTags)
             )
             
             photoDao.insertPhoto(entity)
@@ -477,7 +479,8 @@ class PhotoRepository(
         val monthNum = String.format("%02d", month + 1)
         
         // Format: "2024, March/3월, 2024-03"
-        return "$year, $monthEn/$monthKo, $year-$monthNum"
+        // v1.0.20: also "<year>년" so a Korean year query finds photos by shooting date.
+        return "$year, $monthEn/$monthKo, $year-$monthNum, ${year}년"
     }
     
     /**
@@ -568,7 +571,9 @@ class PhotoRepository(
                 // Persisted per photo so a restart resumes after the last finished photo. If EXIF could not
                 // be read at all (exception), leave it 0 so the photo is tried again next run.
                 rescanned = if (exifData != null) 1 else 0
-            )
+            ).let { u ->
+                u.copy(searchText = TextNormalizer.buildSearchText(u.ocrText, u.locationTags, u.landmarkTags, u.personNames, u.dateTags))
+            }
             
             photoDao.insertPhoto(updated)
             true

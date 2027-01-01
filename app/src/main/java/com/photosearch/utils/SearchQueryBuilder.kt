@@ -22,7 +22,7 @@ object SearchQueryBuilder {
     const val MIN_PREFIX_TERM_LEN = Limits.MIN_PREFIX_TERM_LEN
 
     private val NON_TAGS_FTS_COLS = listOf(
-        "ocrText", "phoneNumbers", "locationTags", "dateTags", "landmarkTags", "personNames"
+        "ocrText", "phoneNumbers", "locationTags", "dateTags", "landmarkTags", "personNames", "searchText"
     )
 
     private val PARTICLES = listOf(
@@ -178,6 +178,18 @@ object SearchQueryBuilder {
             likeParts.add(original)
         }
 
+        // 1b. v1.0.20: a token typed attached across Latin and Hangul ("LG전자", "iPhone으로", "Tom아빠") is ONE term:
+        //     match the split phrase "LG 전자" (indexed in searchText) OR the original attached token "LG전자".
+        //     It is not split into separate AND terms.
+        val splitForm = TextNormalizer.splitScriptBoundaries(original)
+        if (splitForm != original) {
+            ftsParts.add("\"$splitForm\"")
+            ftsParts.add("\"$original\"")
+            likeParts.add(splitForm)
+            likeParts.add(original)
+            AppLogger.d("SearchQueryBuilder", "SEARCH_ATTACHED_TOKEN_PHRASE: '$original' searched as phrase \"$splitForm\" OR attached \"$original\" (one term, not AND)")
+        }
+
         // 2. Stripped particle stem (kept alongside original; prefix '*' only if stem length >= MIN_PREFIX_TERM_LEN)
         if (stripped != null) {
             formatUserFts(stripped)?.let { ftsParts.add(it) }
@@ -233,13 +245,23 @@ object SearchQueryBuilder {
             }
         }
 
+        // v1.0.20: month terms ("3월", "12월", "3월15일") use FTS tokens only. Substring LIKE '%3월%' would also match "13월".
+        var likes = likeParts.toList()
+        if (MONTH_TERM.matches(original)) {
+            if (likes.isNotEmpty()) AppLogger.d("SearchQueryBuilder", "SEARCH_MONTH_TERM_NO_SUBSTRING: '$original' matched by FTS tokens only; substring LIKE skipped so e.g. '13월' is not matched (${likes.size} LIKE variants dropped)")
+            likes = emptyList()
+        }
+
         return TermGroup(
             rawTerm = original,
             ftsQuery = ftsParts.takeIf { it.isNotEmpty() }?.joinToString(" OR "),
-            likeTerms = likeParts.toList(),
+            likeTerms = likes,
             tagLabels = tagLabelParts.toList()
         )
     }
+
+    /** Korean month (optionally + day) term: digits followed by 월, optionally digits + 일. */
+    private val MONTH_TERM = Regex("""^\d{1,2}월(\d{1,2}일)?$""")
 
     private fun addPhoneVariants(term: String, ftsParts: MutableSet<String>, likeParts: MutableSet<String>) {
         if (!PHONE_WITH_SEP.matches(term) && !DIGITS_ONLY.matches(term)) return

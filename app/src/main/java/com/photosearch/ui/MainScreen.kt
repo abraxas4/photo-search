@@ -1,5 +1,8 @@
 package com.photosearch.ui
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -108,7 +111,14 @@ fun MainScreen(viewModel: MainViewModel) {
     }
 
     // v1.0.19: notice before an unfinished full re-index resumes after an app update.
-    var fullReindexHeld by remember { mutableStateOf(com.photosearch.utils.UpdateGuard.isFullReindexHeld(context.applicationContext)) }
+    var fullReindexHeld by remember { mutableStateOf(false) }
+    // v1.0.20: the update check runs in the background (it opens the DB), so read the hold flag after it finishes.
+    LaunchedEffect(Unit) {
+        fullReindexHeld = withContext(Dispatchers.IO) {
+            com.photosearch.utils.UpdateGuard.awaitReady()
+            com.photosearch.utils.UpdateGuard.isFullReindexHeld(context.applicationContext)
+        }
+    }
     if (fullReindexHeld) {
         val remaining = com.photosearch.utils.UpdateGuard.heldRemaining(context.applicationContext)
         AlertDialog(

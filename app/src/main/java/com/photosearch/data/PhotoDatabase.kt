@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class, FaceRejectEntity::class, FaceAssignmentEntity::class],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class PhotoDatabase : RoomDatabase() {
@@ -244,11 +244,89 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+
+        /**
+         * v1.0.20: photos.searchText, a search-only column (FTS-indexed) holding the original text plus the
+         * Latin<->Hangul split form, so display columns can keep the original OCR / person names.
+         * Same FTS rebuild recipe as 3->4. searchText starts as the concatenation of the searchable columns;
+         * the v3 text backfill then adds the split forms, rejoins v1.0.19 digit-Hangul spaces and adds "<year>년".
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 9->10 STARTED =====")
+                database.execSQL("ALTER TABLE photos ADD COLUMN searchText TEXT NOT NULL DEFAULT ''")
+                database.execSQL(
+                    "UPDATE photos SET searchText = `ocrText` || ' ' || `locationTags` || ' ' || `landmarkTags` || ' ' || `personNames` || ' ' || `dateTags`"
+                )
+                for (t in listOf("BEFORE_UPDATE", "BEFORE_DELETE", "AFTER_UPDATE", "AFTER_INSERT")) {
+                    database.execSQL("DROP TRIGGER IF EXISTS room_fts_content_sync_photos_fts_$t")
+                }
+                database.execSQL("DROP TABLE IF EXISTS photos_fts")
+                database.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `photos_fts` USING FTS4(" +
+                        "`ocrText` TEXT NOT NULL, `phoneNumbers` TEXT NOT NULL, `tags` TEXT NOT NULL, " +
+                        "`locationTags` TEXT NOT NULL, `dateTags` TEXT NOT NULL, `landmarkTags` TEXT NOT NULL, " +
+                        "`personNames` TEXT NOT NULL, `searchText` TEXT NOT NULL, content=`photos`)"
+                )
+                database.execSQL("INSERT INTO photos_fts(photos_fts) VALUES('rebuild')")
+                val cols = "`ocrText`, `phoneNumbers`, `tags`, `locationTags`, `dateTags`, `landmarkTags`, `personNames`, `searchText`"
+                val newCols = "NEW.`ocrText`, NEW.`phoneNumbers`, NEW.`tags`, NEW.`locationTags`, NEW.`dateTags`, NEW.`landmarkTags`, NEW.`personNames`, NEW.`searchText`"
+                database.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_photos_fts_BEFORE_UPDATE BEFORE UPDATE ON `photos` BEGIN DELETE FROM `photos_fts` WHERE `docid`=OLD.`rowid`; END")
+                database.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_photos_fts_BEFORE_DELETE BEFORE DELETE ON `photos` BEGIN DELETE FROM `photos_fts` WHERE `docid`=OLD.`rowid`; END")
+                database.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_photos_fts_AFTER_UPDATE AFTER UPDATE ON `photos` BEGIN INSERT INTO `photos_fts`(`docid`, $cols) VALUES (NEW.`rowid`, $newCols); END")
+                database.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_photos_fts_AFTER_INSERT AFTER INSERT ON `photos` BEGIN INSERT INTO `photos_fts`(`docid`, $cols) VALUES (NEW.`rowid`, $newCols); END")
+                val c = database.query("SELECT COUNT(*) FROM photos")
+                c.moveToFirst()
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 9->10 COMPLETED: ${c.getInt(0)} rows, photos.searchText added, FTS rebuilt with searchText =====")
+                c.close()
+            }
+        }
+
         /** v1.0.19: incremented every time the Room instance is closed (restore), so screens re-subscribe to the new DB. */
         private val _dbEpoch = kotlinx.coroutines.flow.MutableStateFlow(0)
         val dbEpoch: kotlinx.coroutines.flow.StateFlow<Int> = _dbEpoch
 
+        // ---- v1.0.20: global restore lock ----
+        private val restoreGate = Object()
+        @Volatile private var restoreInProgress = false
+        val isRestoreInProgress: Boolean get() = restoreInProgress
+
+        /** Blocks getInstance()/closeInstance from touching the DB until [endRestore] (file swap finished). */
+        fun beginRestore() {
+            synchronized(restoreGate) { restoreInProgress = true }
+            com.photosearch.utils.AppLogger.i("PhotoDatabase", "FACE_DB_RESTORE_LOCKED: DB open locked; getInstance() waits until the restore swap is finished")
+        }
+
+        /** Releases the restore lock and only THEN tells screens to re-subscribe (dbEpoch++). */
+        fun endRestore(notifyScreens: Boolean) {
+            synchronized(restoreGate) {
+                restoreInProgress = false
+                restoreGate.notifyAll()
+            }
+            if (notifyScreens) _dbEpoch.value = _dbEpoch.value + 1
+            com.photosearch.utils.AppLogger.i("PhotoDatabase", "FACE_DB_RESTORE_UNLOCKED: DB open unlocked (screens notified=$notifyScreens, epoch=${_dbEpoch.value})")
+        }
+
+        private fun waitWhileRestoring(caller: String) {
+            synchronized(restoreGate) {
+                if (!restoreInProgress) return
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "FACE_DB_RESTORE_OPEN_WAIT: $caller waits because a restore is swapping the DB file")
+                while (restoreInProgress) {
+                    try { restoreGate.wait() } catch (e: InterruptedException) { Thread.currentThread().interrupt(); return }
+                }
+            }
+        }
+
+        /** Closes the Room instance WITHOUT notifying screens (restore uses this; it notifies after the swap). */
+        fun closeInstanceForRestore() {
+            synchronized(this) {
+                INSTANCE?.close()
+                INSTANCE = null
+            }
+        }
+
         fun closeInstance() {
+            waitWhileRestoring("closeInstance")
             synchronized(this) {
                 INSTANCE?.close()
                 INSTANCE = null
@@ -257,11 +335,26 @@ abstract class PhotoDatabase : RoomDatabase() {
         }
 
         fun getInstance(context: Context): PhotoDatabase {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE?.let { return it }
-                val backupRes = com.photosearch.utils.DbBackup.backupBeforeMigrationIfNeeded(context.applicationContext, 9)
+            waitWhileRestoring("getInstance")
+            if (android.os.Looper.myLooper() != null && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                com.photosearch.utils.AppLogger.w("PhotoDatabase", "DB_OPEN_ON_MAIN_THREAD: getInstance() called on the main thread (open/migration should run in background)")
+            }
+            // Never wait while holding the instance lock (restore needs it to close the instance).
+            while (true) {
+                INSTANCE?.let { if (!restoreInProgress) return it }
+                val built = synchronized(this) {
+                    if (restoreInProgress) null else INSTANCE ?: buildInstance(context).also { INSTANCE = it }
+                }
+                if (built != null) return built
+                waitWhileRestoring("getInstance")
+            }
+        }
+
+        private fun buildInstance(context: Context): PhotoDatabase {
+            return run {
+                val backupRes = com.photosearch.utils.DbBackup.backupBeforeMigrationIfNeeded(context.applicationContext, 10)
                 if (backupRes is com.photosearch.utils.DbBackup.BackupResult.Failed) {
-                    com.photosearch.utils.AppLogger.e("PhotoDatabase", "FACE_DB_BACKUP_ABORT: migration to v9 aborted: ${backupRes.reason}")
+                    com.photosearch.utils.AppLogger.e("PhotoDatabase", "FACE_DB_BACKUP_ABORT: migration to v10 aborted: ${backupRes.reason}")
                     throw IllegalStateException("DB backup failed before migration: ${backupRes.reason}")
                 }
                 val instance = Room.databaseBuilder(
@@ -269,7 +362,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                     PhotoDatabase::class.java,
                     "photo_search.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             com.photosearch.utils.AppLogger.i("PhotoDatabase", "DB_OPEN_OK version=${db.version}")
