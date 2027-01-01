@@ -311,6 +311,64 @@ class IndexingWorker(
                 if (reason != "COMPLETED") return@withContext Result.failure()
             }
 
+            // v1.0.18: Rotated-only re-index pass (re-analyzes ONLY photos with non-zero EXIF rotation/flip).
+            if (com.photosearch.utils.IndexPrefs.isRotatedReindexPending(applicationContext)) {
+                val allIndexedUris = try { dao.getAllUris() } catch (_: Exception) { emptyList() }
+                val rotatedUris = allIndexedUris.filter { uriStr ->
+                    com.photosearch.utils.ImageOrientation.hasExifRotation(applicationContext.contentResolver, android.net.Uri.parse(uriStr))
+                }
+                val total = rotatedUris.size
+                com.photosearch.utils.AppLogger.i("IndexingWorker", "ROTATED_REINDEX_STARTED: $total rotated photos out of ${allIndexedUris.size} indexed (${com.photosearch.utils.MemStats.describe()})")
+                var processed = 0
+                var ok = 0
+                var skipped = 0
+                var reason = "COMPLETED"
+                val tPass = System.currentTimeMillis()
+                try {
+                    loop@ for ((batchIndex, batch) in rotatedUris.chunked(BATCH_SIZE).withIndex()) {
+                        if (isStopped) { reason = "STOPPED_BY_SYSTEM (isStopped=true)"; break@loop }
+                        val batteryNow = com.photosearch.utils.BatteryUtils.getBatteryStatus(applicationContext)
+                        if (!com.photosearch.utils.BatteryUtils.shouldIndexBasedOnBattery(applicationContext)) {
+                            reason = "PAUSE_REASON: battery ${batteryNow.batteryPercent}% (not charging) at rotated batch $batchIndex"
+                            break@loop
+                        }
+                        for (uriString in batch) {
+                            if (isStopped) { reason = "STOPPED_BY_SYSTEM (isStopped=true)"; break@loop }
+                            currentCoroutineContext().ensureActive()
+                            try {
+                                if (repository.reindexFull(uriString, targetGen)) ok++ else {
+                                    skipped++
+                                    com.photosearch.utils.AppLogger.w("IndexingWorker", "ROTATED_REINDEX_SKIP: could not re-index $uriString")
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                skipped++
+                                com.photosearch.utils.AppLogger.e("IndexingWorker", "ROTATED_REINDEX_SKIP: ${e.javaClass.simpleName} for $uriString", e)
+                            }
+                            processed++
+                            if (processed % RESCAN_LOG_EVERY == 0) {
+                                com.photosearch.utils.AppLogger.i("IndexingWorker", "ROTATED_REINDEX_PROGRESS: $processed / $total (ok=$ok, skipped=$skipped)")
+                            }
+                            try { setForeground(createForegroundInfo(processed, total)) } catch (_: Exception) { }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    reason = "CANCELLED (${e.message})"
+                    throw e
+                } catch (e: Throwable) {
+                    reason = "ERROR ${e.javaClass.name}: ${e.message}"
+                    throw e
+                } finally {
+                    if (reason == "COMPLETED") {
+                        com.photosearch.utils.IndexPrefs.clearRotatedReindex(applicationContext)
+                    }
+                    com.photosearch.utils.AppLogger.i("IndexingWorker", "ROTATED_REINDEX_ENDED: reason=$reason, $processed / $total (ok=$ok, skipped=$skipped) in ${(System.currentTimeMillis() - tPass) / 1000}s")
+                }
+                if (reason.startsWith("PAUSE_REASON")) return@withContext Result.retry()
+                if (reason != "COMPLETED") return@withContext Result.failure()
+            }
+
             // Cleanup
             try {
                 textRecognizer.close()

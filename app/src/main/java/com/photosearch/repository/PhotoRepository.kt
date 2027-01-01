@@ -174,7 +174,9 @@ class PhotoRepository(
 
     private suspend fun runLikeSingleGroup(variants: List<String>, tagLabels: List<String> = emptyList()): List<PhotoEntity> {
         if (variants.isEmpty() && tagLabels.isEmpty()) return emptyList()
-        val cols = listOf("ocrText", "tags", "locationTags", "dateTags", "landmarkTags", "personNames", "phoneNumbers")
+        // v1.0.18: Exclude raw JSON `tags` column from general LIKE (never match JSON keys like "label"/"confidence");
+        // YOLO tag matches use exact `tagLabels` (`%"label":"<x>"%`) below.
+        val cols = listOf("ocrText", "locationTags", "dateTags", "landmarkTags", "personNames", "phoneNumbers")
         val orClauses = ArrayList<String>()
         val args = ArrayList<Any>()
         for (v in variants) {

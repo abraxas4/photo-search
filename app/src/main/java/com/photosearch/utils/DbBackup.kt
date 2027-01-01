@@ -1,6 +1,10 @@
 package com.photosearch.utils
 
 import android.content.Context
+import android.net.Uri
+import androidx.work.WorkManager
+import com.photosearch.faces.FaceIndex
+import com.photosearch.worker.IndexingWorker
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
@@ -139,6 +143,77 @@ object DbBackup {
         }
     }
 
+    /** Creates a manual verified backup of the live database. */
+    fun createManualBackup(context: Context): BackupResult {
+        val db = PhotoDatabase.getInstance(context)
+        return backupOpenDatabase(context, db, "manual")
+    }
+
+    /**
+     * v1.0.18: Exports a verified backup file to a user-chosen SAF destination URI (no INTERNET permission).
+     * Logs FACE_DB_BACKUP_EXPORT / FACE_DB_BACKUP_EXPORT_FAILED.
+     */
+    fun exportBackupToUri(context: Context, backupFile: File, destUri: Uri): Boolean {
+        if (!backupFile.exists() || backupFile.length() == 0L) {
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_EXPORT_FAILED: source backup missing or empty: ${backupFile.absolutePath}")
+            return false
+        }
+        val err = verifyBackupFile(backupFile, expectedVersion = null, expectedFaceCount = null)
+        if (err != null) {
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_EXPORT_FAILED: source backup failed verification: $err")
+            return false
+        }
+        return try {
+            val out = context.contentResolver.openOutputStream(destUri)
+                ?: throw IllegalStateException("openOutputStream returned null for $destUri")
+            out.use { os ->
+                backupFile.inputStream().use { ins -> ins.copyTo(os) }
+                os.flush()
+            }
+            AppLogger.i("DbBackup", "FACE_DB_BACKUP_EXPORT: exported ${backupFile.name} (${backupFile.length()} bytes) to $destUri")
+            true
+        } catch (e: Exception) {
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_EXPORT_FAILED: ${e.javaClass.simpleName}: ${e.message}", e)
+            false
+        }
+    }
+
+    private fun rebuildFtsAndReadMaxGen(liveFile: File): Int {
+        return try {
+            SQLiteDatabase.openDatabase(
+                liveFile.path,
+                null,
+                SQLiteDatabase.OPEN_READWRITE,
+                NON_DELETING_ERROR_HANDLER
+            ).use { sdb ->
+                val hasFts = sdb.rawQuery(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name='photos_fts'", null
+                ).use { c -> c.moveToFirst() && c.getInt(0) > 0 }
+                if (hasFts) {
+                    sdb.execSQL("INSERT INTO photos_fts(photos_fts) VALUES('rebuild')")
+                    AppLogger.i("DbBackup", "FACE_DB_RESTORE_FTS_REBUILD: photos_fts rebuilt after restore")
+                }
+                val hasPhotos = sdb.rawQuery(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='photos'", null
+                ).use { c -> c.moveToFirst() && c.getInt(0) > 0 }
+                if (!hasPhotos) return 0
+                val hasIndexGen = sdb.rawQuery("PRAGMA table_info(photos)", null).use { c ->
+                    var found = false
+                    while (c.moveToNext()) {
+                        if (c.getString(1) == "indexGen") { found = true; break }
+                    }
+                    found
+                }
+                if (!hasIndexGen) 0 else sdb.rawQuery("SELECT COALESCE(MAX(indexGen), 0) FROM photos", null).use { c ->
+                    if (c.moveToFirst()) c.getInt(0) else 0
+                }
+            }
+        } catch (e: Exception) {
+            AppLogger.w("DbBackup", "FACE_DB_RESTORE_FTS_REBUILD: warning during post-restore FTS/maxGen check: ${e.message}")
+            0
+        }
+    }
+
     fun listBackups(context: Context): List<File> {
         val dir = File(context.filesDir, BACKUP_DIR)
         if (!dir.exists()) return emptyList()
@@ -163,6 +238,12 @@ object DbBackup {
             return false
         }
         return try {
+            // v1.0.18: Cancel any running indexing worker before closing and swapping the live DB.
+            try {
+                WorkManager.getInstance(context.applicationContext).cancelUniqueWork(IndexingWorker.WORK_NAME)
+            } catch (_: Throwable) {
+                // WorkManager may not be initialized in unit tests.
+            }
             PhotoDatabase.closeInstance()
             val liveFile = context.getDatabasePath(dbName)
             liveFile.parentFile?.mkdirs()
@@ -186,6 +267,11 @@ object DbBackup {
                 AppLogger.e("DbBackup", "FACE_DB_RESTORE_FAILED: restored DB failed integrity check: $postCheck")
                 return false
             }
+            // v1.0.18: Run FTS rebuild + sync IndexPrefs (targetGen & backfill flags) + reset FaceIndex cache.
+            val restoredMaxGen = rebuildFtsAndReadMaxGen(liveFile)
+            IndexPrefs.syncAfterRestore(context.applicationContext, restoredMaxGen)
+            AppLogger.i("DbBackup", "FACE_DB_RESTORE_PREFS: synced full_reindex_target_gen=$restoredMaxGen and reset cheap backfill flags")
+            FaceIndex.resetCacheIfInitialized()
             AppLogger.i("DbBackup", "FACE_DB_RESTORE: restored ${backupFile.name} (${liveFile.length()} bytes) to $dbName")
             true
         } catch (e: Exception) {

@@ -138,10 +138,15 @@ class V1017FixesTest {
         assertFalse(KoreanTagSynonyms.expandTerm("bus").contains("bu"))
         assertTrue(KoreanTagSynonyms.expandTerm("dogs").contains("dog"))
 
-        // HEIC/HEIF auto-rotated on API 29+, JPEG is not
-        assertTrue(ImageOrientation.isHeifAlreadyAutoRotated("image/heic", "content://media/1"))
-        assertTrue(ImageOrientation.isHeifAlreadyAutoRotated(null, "file:///sdcard/IMG_001.HEIC"))
-        assertFalse(ImageOrientation.isHeifAlreadyAutoRotated("image/jpeg", "file:///sdcard/IMG_001.JPG"))
+        // v1.0.18: Dimension-based orientation decision replaces format-based HEIC assumption
+        assertEquals(
+            ImageOrientation.Decision.ALREADY_APPLIED,
+            ImageOrientation.decideOrientation(300, 400, 90, false, rawWidth = 400, rawHeight = 300)
+        )
+        assertEquals(
+            ImageOrientation.Decision.APPLY_EXIF,
+            ImageOrientation.decideOrientation(400, 300, 90, false, rawWidth = 400, rawHeight = 300)
+        )
     }
 
     @Test
@@ -213,9 +218,9 @@ class V1017FixesTest {
         assertTrue(history.isNotEmpty())
         assertEquals("REINDEX_MOVE_DEFERRED", history[0].path)
 
-        // Stale reclassify preview (created before reindex) MUST be rejected (-1)
+        // v1.0.18: In-place reindex that did NOT change existing assignments keeps preview valid
         val res = fi.applyReclassify(reclassifyPlan, reclassifyPlan.changes.map { it.faceId }.toSet())
-        assertEquals(-1, res)
+        assertEquals(1, res)
     }
 
     @Test

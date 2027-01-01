@@ -9,7 +9,12 @@ import com.photosearch.data.PersonEntity
 import com.photosearch.data.PhotoDatabase
 import com.photosearch.utils.AppLogger
 import com.photosearch.utils.DbBackup
+import androidx.room.withTransaction
 import com.photosearch.utils.IndexPrefs
+import com.photosearch.utils.Limits
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -31,9 +36,95 @@ class FaceIndex private constructor(private val context: Context) {
         @Volatile private var instance: FaceIndex? = null
         fun get(context: Context): FaceIndex =
             instance ?: synchronized(this) { instance ?: FaceIndex(context.applicationContext).also { instance = it } }
+
+        /** v1.0.18: Clears in-memory clustering cache after a DB restore so FaceIndex never uses stale state. */
+        fun resetCacheIfInitialized() {
+            instance?.resetCacheNow()
+        }
+
+        /** Intersection-over-Union of an existing face box and a newly detected face box (0..1). */
+        fun boxIoU(a: FaceEntity, f: DetectedFace): Float {
+            val interL = max(a.boxLeft, f.left)
+            val interT = max(a.boxTop, f.top)
+            val interR = min(a.boxRight, f.right)
+            val interB = min(a.boxBottom, f.bottom)
+            val interW = max(0f, interR - interL)
+            val interH = max(0f, interB - interT)
+            val interArea = interW * interH
+            if (interArea <= 0f) return 0f
+            val areaA = max(0f, a.boxRight - a.boxLeft) * max(0f, a.boxBottom - a.boxTop)
+            val areaB = max(0f, f.right - f.left) * max(0f, f.bottom - f.top)
+            val union = areaA + areaB - interArea
+            return if (union <= 0f) 0f else interArea / union
+        }
+
+        /** Euclidean distance between normalized box centers (0..sqrt(2)). */
+        fun boxCenterDist(a: FaceEntity, f: DetectedFace): Float {
+            val ax = (a.boxLeft + a.boxRight) * 0.5f
+            val ay = (a.boxTop + a.boxBottom) * 0.5f
+            val fx = (f.left + f.right) * 0.5f
+            val fy = (f.top + f.bottom) * 0.5f
+            return hypot((ax - fx).toDouble(), (ay - fy).toDouble()).toFloat()
+        }
+
+        /**
+         * 1:1 greedy matching of [oldFaces] to [detected] (subset [availableDetIndices]) using best IoU
+         * (>= [minIoU]) or center distance (<= [maxCenterDist]). Returns map: detIndex -> oldFace.
+         */
+        fun matchOldToDetected(
+            oldFaces: List<FaceEntity>,
+            detected: List<DetectedFace>,
+            availableDetIndices: Set<Int> = detected.indices.toSet(),
+            minIoU: Float = Limits.FACE_REINDEX_MATCH_MIN_IOU,
+            maxCenterDist: Float = Limits.FACE_REINDEX_MATCH_MAX_CENTER_DIST
+        ): Map<Int, FaceEntity> {
+            data class PairScore(val oldIdx: Int, val detIdx: Int, val iou: Float, val dist: Float)
+            val pairs = ArrayList<PairScore>()
+            for (oi in oldFaces.indices) {
+                val old = oldFaces[oi]
+                for (di in availableDetIndices) {
+                    val det = detected[di]
+                    val iou = boxIoU(old, det)
+                    val dist = boxCenterDist(old, det)
+                    if (iou >= minIoU || dist <= maxCenterDist) {
+                        pairs.add(PairScore(oi, di, iou, dist))
+                    }
+                }
+            }
+            pairs.sortWith(compareByDescending<PairScore> { it.iou }.thenBy { it.dist })
+            val usedOld = HashSet<Int>()
+            val usedDet = HashSet<Int>()
+            val result = LinkedHashMap<Int, FaceEntity>()
+            for (p in pairs) {
+                if (p.oldIdx in usedOld || p.detIdx in usedDet) continue
+                usedOld.add(p.oldIdx)
+                usedDet.add(p.detIdx)
+                result[p.detIdx] = oldFaces[p.oldIdx]
+            }
+            return result
+        }
     }
 
-    private val db by lazy { PhotoDatabase.getInstance(context) }
+    /** v1.0.18: Always resolve live DB singleton (never cache a closed Room instance across restore). */
+    private val db get() = PhotoDatabase.getInstance(context)
+
+    fun resetCacheNow() {
+        clustering = null
+        inCache.clear()
+        cacheGen = -1
+        reindexRevision++
+    }
+
+    private suspend fun <T> runInTransaction(block: suspend () -> T): T {
+        return try {
+            db.withTransaction { block() }
+        } catch (t: Throwable) {
+            // If a DB transaction rolls back, drop in-memory cache so next call reloads cleanly from DB.
+            clustering = null
+            inCache.clear()
+            throw t
+        }
+    }
     private val dao get() = db.faceDao()
     val engine by lazy { FaceEngine(context) }
     private val mutex = Mutex()
@@ -216,56 +307,117 @@ class FaceIndex private constructor(private val context: Context) {
 
     /** Assignment part of [indexFaces] (separate so it can be tested without the ML models). */
     suspend fun assignFaces(uri: String, detected: List<DetectedFace>): String = mutex.withLock {
-        reindexRevision++
         val c = clusters()
         val old = dao.getFacesForPhoto(uri)
         val now = System.currentTimeMillis()
-        // User-confirmed faces are never moved by automatic steps: the same detection (identical box) keeps its person.
-        val confirmedOld = old.filter { it.confirmed == 1 }.toMutableList()
-        // v1.0.17: Reindex must NOT silently move existing unconfirmed faces to another person without preview.
-        val unconfirmedOld = old.filter { it.confirmed == 0 }.toMutableList()
-        var unsorted = 0; var confirmedKept = 0; var reindexKept = 0; var deferredMove = 0
+        // v1.0.18: Match old faces to new detections by best IoU / center distance (1:1, confirmed first).
+        val validPersons = dao.getAllPersons().associateBy { it.id }
+        val confirmedOld = old.filter { it.confirmed == 1 && it.personId in validPersons }
+        val unconfirmedOld = old.filter { it.confirmed == 0 }
+
+        val confirmedMatches = matchOldToDetected(confirmedOld, detected)
+        val remainingDetIndices = detected.indices.filter { it !in confirmedMatches }.toSet()
+        val eligibleUnconfirmed = unconfirmedOld.filter {
+            val p = validPersons[it.personId]
+            p != null && p.unsorted == 0
+        }
+        val unconfirmedMatches = matchOldToDetected(eligibleUnconfirmed, detected, remainingDetIndices)
+
+        val matchedConfirmedIds = confirmedMatches.values.map { it.id }.toHashSet()
+        val unmatchedConfirmed = confirmedOld.filter { it.id !in matchedConfirmedIds }
+        val matchedUnconfirmedIds = unconfirmedMatches.values.map { it.id }.toHashSet()
+        val toDeleteUnconfirmed = unconfirmedOld.filter { it.id !in matchedUnconfirmedIds }
+
+        var unsorted = 0; var confirmedKept = 0; var confirmedOrphaned = 0
+        var reindexKept = 0; var deferredMove = 0
         var autoAssign = 0; var joined = 0; var createdNew = 0; var rejectBlocked = 0
-        for (f in detected) {
-            val keep = confirmedOld.firstOrNull { sameBox(it, f) && dao.getPerson(it.personId) != null }
-            if (keep != null) {
-                confirmedOld.remove(keep)
-                val newId = insertFace(uri, f, keep.personId, now, confirmed = 1)
-                if (f.aligned && !isUnsorted(keep.personId)) { c.add(keep.personId, f.embedding); inCache.add(newId) }
-                recordAssignment(
-                    newId, keep.personId, source = "manual", path = "CONFIRMED_KEPT", now = now,
-                    photoUri = uri, boxLeft = f.left, boxTop = f.top, boxRight = f.right, boxBottom = f.bottom
-                )
-                confirmedKept++
-                continue
-            }
-            if (!f.aligned) {
-                val bucket = unsortedBucket()
-                val newId = insertFace(uri, f, bucket, now)
-                recordAssignment(
-                    newId, bucket, source = "auto", path = "UNSORTED", now = now,
-                    photoUri = uri, boxLeft = f.left, boxTop = f.top, boxRight = f.right, boxBottom = f.bottom
-                )
-                unsorted++
-                continue
-            }
-            val prevUnconfirmed = unconfirmedOld.firstOrNull { sameBox(it, f) && dao.getPerson(it.personId) != null && !isUnsorted(it.personId) }
-            if (prevUnconfirmed != null) {
-                unconfirmedOld.remove(prevUnconfirmed)
-                cacheSubtract(c, prevUnconfirmed)
+        var existingAssignmentChanged = false
+
+        runInTransaction {
+            // 1. Update matched faces & insert brand-new detected faces
+            for (di in detected.indices) {
+                val f = detected[di]
+                val keep = confirmedMatches[di]
+                if (keep != null) {
+                    val prevSource = dao.getLatestAssignmentForFace(keep.id)?.source
+                    val preservedSource = if (prevSource == "legacy_confirmed") "legacy_confirmed" else "manual"
+                    cacheSubtract(c, keep)
+                    dao.updateFaceGeometry(
+                        faceId = keep.id,
+                        left = f.left, top = f.top, right = f.right, bottom = f.bottom,
+                        embedding = FaceClustering.toBytes(f.embedding),
+                        aligned = if (f.aligned) 1 else 0
+                    )
+                    if (f.aligned && !isUnsorted(keep.personId)) { c.add(keep.personId, f.embedding); inCache.add(keep.id) }
+                    recordAssignment(
+                        keep.id, keep.personId, source = preservedSource, path = "CONFIRMED_KEPT", now = now,
+                        photoUri = uri, boxLeft = f.left, boxTop = f.top, boxRight = f.right, boxBottom = f.bottom
+                    )
+                    confirmedKept++
+                    continue
+                }
+                if (!f.aligned) {
+                    val bucket = unsortedBucket()
+                    val newId = insertFace(uri, f, bucket, now)
+                    recordAssignment(
+                        newId, bucket, source = "auto", path = "UNSORTED", now = now,
+                        photoUri = uri, boxLeft = f.left, boxTop = f.top, boxRight = f.right, boxBottom = f.bottom
+                    )
+                    unsorted++
+                    continue
+                }
+                val prevUnconfirmed = unconfirmedMatches[di]
+                if (prevUnconfirmed != null) {
+                    cacheSubtract(c, prevUnconfirmed)
+                    val d = c.decide(f.embedding)
+                    if (d.rejectedClusterId != null) rejectBlocked++
+                    if (d.clusterId != null && d.clusterId != prevUnconfirmed.personId) {
+                        deferredMove++
+                    }
+                    dao.updateFaceGeometry(
+                        faceId = prevUnconfirmed.id,
+                        left = f.left, top = f.top, right = f.right, bottom = f.bottom,
+                        embedding = FaceClustering.toBytes(f.embedding),
+                        aligned = 1
+                    )
+                    c.add(prevUnconfirmed.personId, f.embedding)
+                    inCache.add(prevUnconfirmed.id)
+                    recordAssignment(
+                        faceId = prevUnconfirmed.id,
+                        personId = prevUnconfirmed.personId,
+                        source = "reindex",
+                        path = if (d.clusterId != null && d.clusterId != prevUnconfirmed.personId) "REINDEX_MOVE_DEFERRED" else "REINDEX_KEPT",
+                        bestSim = d.bestSim,
+                        secondBestSim = d.secondBestSim,
+                        secondBestPersonId = d.secondBestClusterId,
+                        now = now,
+                        photoUri = uri,
+                        boxLeft = f.left,
+                        boxTop = f.top,
+                        boxRight = f.right,
+                        boxBottom = f.bottom
+                    )
+                    reindexKept++
+                    continue
+                }
                 val d = c.decide(f.embedding)
                 if (d.rejectedClusterId != null) rejectBlocked++
-                if (d.clusterId != null && d.clusterId != prevUnconfirmed.personId) {
-                    deferredMove++
+                val (personId, path) = when (d.kind) {
+                    FaceClustering.Kind.AUTO_ASSIGN -> { autoAssign++; d.clusterId!! to "AUTO_ASSIGN" }
+                    FaceClustering.Kind.JOIN -> { joined++; d.clusterId!! to "CLUSTER_JOIN" }
+                    FaceClustering.Kind.NEW -> {
+                        createdNew++
+                        dao.insertPerson(PersonEntity(createdAt = now)) to "CLUSTER_NEW"
+                    }
                 }
-                val newId = insertFace(uri, f, prevUnconfirmed.personId, now, confirmed = 0)
-                c.add(prevUnconfirmed.personId, f.embedding)
+                val newId = insertFace(uri, f, personId, now)
+                c.add(personId, f.embedding)
                 inCache.add(newId)
                 recordAssignment(
                     faceId = newId,
-                    personId = prevUnconfirmed.personId,
-                    source = "reindex",
-                    path = if (d.clusterId != null && d.clusterId != prevUnconfirmed.personId) "REINDEX_MOVE_DEFERRED" else "REINDEX_KEPT",
+                    personId = personId,
+                    source = "auto",
+                    path = path,
                     bestSim = d.bestSim,
                     secondBestSim = d.secondBestSim,
                     secondBestPersonId = d.secondBestClusterId,
@@ -276,55 +428,54 @@ class FaceIndex private constructor(private val context: Context) {
                     boxRight = f.right,
                     boxBottom = f.bottom
                 )
-                reindexKept++
-                continue
             }
-            val d = c.decide(f.embedding)
-            if (d.rejectedClusterId != null) rejectBlocked++
-            val (personId, path) = when (d.kind) {
-                FaceClustering.Kind.AUTO_ASSIGN -> { autoAssign++; d.clusterId!! to "AUTO_ASSIGN" }
-                FaceClustering.Kind.JOIN -> { joined++; d.clusterId!! to "CLUSTER_JOIN" }
-                FaceClustering.Kind.NEW -> {
-                    createdNew++
-                    dao.insertPerson(PersonEntity(createdAt = now)) to "CLUSTER_NEW"
+
+            // 2. NEVER delete unmatched user-confirmed faces: mark them as orphaned and keep them in DB & cache.
+            for (u in unmatchedConfirmed) {
+                val prevSource = dao.getLatestAssignmentForFace(u.id)?.source
+                val preservedSource = if (prevSource == "legacy_confirmed") "legacy_confirmed" else "manual"
+                dao.markFaceOrphaned(u.id)
+                recordAssignmentForFace(
+                    f = u,
+                    personId = u.personId,
+                    source = preservedSource,
+                    path = "CONFIRMED_KEPT_UNMATCHED",
+                    now = now
+                )
+                confirmedOrphaned++
+            }
+            if (confirmedOrphaned > 0) {
+                AppLogger.w(
+                    "FaceIndex",
+                    "FACE_CONFIRMED_KEPT_UNMATCHED: $confirmedOrphaned user-confirmed faces in $uri had no matching detection " +
+                        "(kept as orphaned, never deleted; minIoU=${Limits.FACE_REINDEX_MATCH_MIN_IOU}, maxCenterDist=${Limits.FACE_REINDEX_MATCH_MAX_CENTER_DIST})"
+                )
+            }
+
+            // 3. Delete only unmatched UNCONFIRMED old faces.
+            val touched = HashSet<Long>()
+            if (toDeleteUnconfirmed.isNotEmpty()) {
+                for (f in toDeleteUnconfirmed) {
+                    cacheSubtract(c, f)
+                    touched.add(f.personId)
                 }
+                dao.deleteFaces(toDeleteUnconfirmed.map { it.id })
+                existingAssignmentChanged = true
             }
-            val newId = insertFace(uri, f, personId, now)
-            c.add(personId, f.embedding)
-            inCache.add(newId)
-            recordAssignment(
-                faceId = newId,
-                personId = personId,
-                source = "auto",
-                path = path,
-                bestSim = d.bestSim,
-                secondBestSim = d.secondBestSim,
-                secondBestPersonId = d.secondBestClusterId,
-                now = now,
-                photoUri = uri,
-                boxLeft = f.left,
-                boxTop = f.top,
-                boxRight = f.right,
-                boxBottom = f.bottom
-            )
+            for (pid in touched) deleteIfEmptyUnnamed(pid)
         }
-        if (confirmedOld.isNotEmpty()) {
-            AppLogger.w("FaceIndex", "FACE_CONFIRMED_LOST: ${confirmedOld.size} user-confirmed faces in $uri were not detected again with the same box")
+
+        // v1.0.18: Only bump reindexRevision when already-existing face assignments actually changed (never for brand-new photos).
+        if (existingAssignmentChanged) {
+            reindexRevision++
         }
-        if (deferredMove > 0) {
-            AppLogger.i("FaceIndex", "FACE_REINDEX_MOVE_DEFERRED: $uri: $deferredMove unconfirmed faces kept on existing person (use Reclassify preview to apply changes)")
-        }
-        val touched = HashSet<Long>()
-        for (f in old) { cacheSubtract(c, f); touched.add(f.personId) }
-        if (old.isNotEmpty()) {
-            // v1.0.17: Do NOT delete face_assignments on reindex — provenance stays linked by photoUri + bbox.
-            dao.deleteFaces(old.map { it.id })
-        }
-        for (pid in touched) deleteIfEmptyUnnamed(pid)
+
         if (detected.isNotEmpty() || old.isNotEmpty()) {
             AppLogger.d(
                 "FaceIndex",
-                "FACES_SUMMARY: $uri -> ${detected.size} faces (auto=$autoAssign, join=$joined, new=$createdNew, kept=$confirmedKept, reindexKept=$reindexKept, deferredMove=$deferredMove, unsorted=$unsorted, rejectBlocked=$rejectBlocked, replaced=${old.size})"
+                "FACES_SUMMARY: $uri -> ${detected.size} faces (auto=$autoAssign, join=$joined, new=$createdNew, " +
+                    "kept=$confirmedKept, orphaned=$confirmedOrphaned, reindexKept=$reindexKept, deferredMove=$deferredMove, " +
+                    "unsorted=$unsorted, rejectBlocked=$rejectBlocked, deletedUnconfirmed=${toDeleteUnconfirmed.size})"
             )
         }
         namesForPhoto(uri)
@@ -364,27 +515,29 @@ class FaceIndex private constructor(private val context: Context) {
         val name = rawName.trim().ifEmpty { null }
         val existing = if (name == null) null else dao.getAllPersons().firstOrNull { it.id != personId && it.unsorted == 0 && it.name.equals(name, ignoreCase = true) }
         val uris = dao.getPhotoUrisForPerson(personId)
-        if (existing != null) {
-            val movedFaces = dao.getFacesForPerson(personId)
-            val now = System.currentTimeMillis()
-            dao.moveFaces(personId, existing.id)
-            dao.moveRejects(personId, existing.id)
-            dao.deletePerson(personId)
-            c.merge(personId, existing.id)
-            c.setNamed(existing.id, true)
-            includeAll(c, existing.id)
-            forgetOwnFaces(c, existing.id)
-            for (mf in movedFaces) recordAssignmentForFace(mf, existing.id, source = "merge", path = "RENAME_MERGE", now = now)
-            AppLogger.i("FaceIndex", "PERSON_MERGE: person $personId named '$name' merged into existing person ${existing.id} (${movedFaces.size} faces, ${uris.size} photos)")
-            refreshPhotos(uris)
-            existing.id
-        } else {
-            dao.setPersonName(personId, name)
-            c.setNamed(personId, name != null)
-            if (name != null) includeAll(c, personId)
-            AppLogger.i("FaceIndex", "PERSON_NAME: person $personId -> '${name ?: ""}' (${uris.size} photos)")
-            refreshPhotos(uris)
-            personId
+        runInTransaction {
+            if (existing != null) {
+                val movedFaces = dao.getFacesForPerson(personId)
+                val now = System.currentTimeMillis()
+                dao.moveFaces(personId, existing.id)
+                dao.moveRejects(personId, existing.id)
+                dao.deletePerson(personId)
+                c.merge(personId, existing.id)
+                c.setNamed(existing.id, true)
+                includeAll(c, existing.id)
+                forgetOwnFaces(c, existing.id)
+                for (mf in movedFaces) recordAssignmentForFace(mf, existing.id, source = "merge", path = "RENAME_MERGE", now = now)
+                AppLogger.i("FaceIndex", "PERSON_MERGE: person $personId named '$name' merged into existing person ${existing.id} (${movedFaces.size} faces, ${uris.size} photos)")
+                refreshPhotos(uris)
+                existing.id
+            } else {
+                dao.setPersonName(personId, name)
+                c.setNamed(personId, name != null)
+                if (name != null) includeAll(c, personId)
+                AppLogger.i("FaceIndex", "PERSON_NAME: person $personId -> '${name ?: ""}' (${uris.size} photos)")
+                refreshPhotos(uris)
+                personId
+            }
         }
     }
 
@@ -402,21 +555,23 @@ class FaceIndex private constructor(private val context: Context) {
             AppLogger.w("FaceIndex", "PERSON_MERGE_REFUSED: $fromId -> $intoId involves the '자동 분류 안 됨' bucket; move single faces instead")
             return
         }
-        val movedFaces = dao.getFacesForPerson(fromId)
-        val uris = dao.getPhotoUrisForPerson(fromId)
-        val now = System.currentTimeMillis()
-        dao.moveFaces(fromId, intoId)
-        dao.moveRejects(fromId, intoId)
-        dao.deletePerson(fromId)
-        c.merge(fromId, intoId)
-        if (into.name == null && from?.name != null) dao.setPersonName(intoId, from.name)
-        val named = (into.name ?: from?.name) != null
-        c.setNamed(intoId, named)
-        if (named) includeAll(c, intoId)
-        forgetOwnFaces(c, intoId)
-        for (mf in movedFaces) recordAssignmentForFace(mf, intoId, source = "merge", path = "MANUAL_MERGE", now = now)
-        AppLogger.i("FaceIndex", "$tag: person $fromId '${from?.name ?: ""}' merged into $intoId '${into.name ?: from?.name ?: ""}' (${movedFaces.size} faces, ${uris.size} photos)")
-        refreshPhotos(uris + dao.getPhotoUrisForPerson(intoId))
+        runInTransaction {
+            val movedFaces = dao.getFacesForPerson(fromId)
+            val uris = dao.getPhotoUrisForPerson(fromId)
+            val now = System.currentTimeMillis()
+            dao.moveFaces(fromId, intoId)
+            dao.moveRejects(fromId, intoId)
+            dao.deletePerson(fromId)
+            c.merge(fromId, intoId)
+            if (into.name == null && from?.name != null) dao.setPersonName(intoId, from.name)
+            val named = (into.name ?: from?.name) != null
+            c.setNamed(intoId, named)
+            if (named) includeAll(c, intoId)
+            forgetOwnFaces(c, intoId)
+            for (mf in movedFaces) recordAssignmentForFace(mf, intoId, source = "merge", path = "MANUAL_MERGE", now = now)
+            AppLogger.i("FaceIndex", "$tag: person $fromId '${from?.name ?: ""}' merged into $intoId '${into.name ?: from?.name ?: ""}' (${movedFaces.size} faces, ${uris.size} photos)")
+            refreshPhotos(uris + dao.getPhotoUrisForPerson(intoId))
+        }
     }
 
     // ---- v1.0.16: Merge preview after naming (replaces silent background auto-merge) ----
@@ -507,6 +662,7 @@ class FaceIndex private constructor(private val context: Context) {
         val touchedClusters = HashSet<Long>()
         var merged = 0
         var staleSkipped = 0
+        runInTransaction {
         for (cand in plan.candidates) {
             if (cand.faceId !in confirmedFaceIds) continue
             val f = dao.getFace(cand.faceId)
@@ -536,6 +692,7 @@ class FaceIndex private constructor(private val context: Context) {
         }
         for (cid in touchedClusters) deleteIfEmptyUnnamed(cid)
         refreshPhotos(uris)
+        }
         AppLogger.i(
             "FaceIndex",
             "FACE_MERGE_CONFIRMED: person ${plan.targetPersonId} '${plan.targetName}': merged $merged of ${plan.candidates.size} " +
@@ -596,16 +753,17 @@ class FaceIndex private constructor(private val context: Context) {
         val source = dao.getPerson(plan.sourceId)
         val learnSource = source != null && source.unsorted == 0
         val now = System.currentTimeMillis()
-        var learned = 0; var forgotten = 0; var moveAlongNotRejected = 0
+        var learned = 0; var forgotten = 0; var moveAlongNotRejected = 0; var excludedKept = 0
+        val moving = plan.moves.filter { it.picked || it.faceId !in excluded }
+        runInTransaction {
         for (m in plan.moves) if (!m.picked && m.faceId in excluded) {
             val f = dao.getFace(m.faceId) ?: continue
             if (f.personId != plan.sourceId) continue
-            dao.setConfirmed(f.id)
-            if (f.aligned == 1 && inCache.add(f.id)) c.add(f.personId, FaceClustering.fromBytes(f.embedding))
+            // v1.0.18: Do NOT call dao.setConfirmed(f.id)! Excluding from target only means "not target", NOT "confirmed as source".
             if (learnReject(c, plan.targetId, f, now)) learned++
-            recordAssignmentForFace(f, plan.sourceId, source = "manual", path = "MOVE_EXCLUDED_CONFIRMED", bestSim = m.simSource, secondBestSim = m.simTarget, secondBestPersonId = plan.targetId, now = now)
+            recordAssignmentForFace(f, plan.sourceId, source = "manual", path = "MOVE_EXCLUDED_KEPT", bestSim = m.simSource, secondBestSim = m.simTarget, secondBestPersonId = plan.targetId, now = now)
+            excludedKept++
         }
-        val moving = plan.moves.filter { it.picked || it.faceId !in excluded }
         for (m in moving) {
             val f = dao.getFace(m.faceId) ?: continue
             if (f.personId != plan.sourceId) continue
@@ -642,6 +800,10 @@ class FaceIndex private constructor(private val context: Context) {
         if (learned > 0 || forgotten > 0) AppLogger.i("FaceIndex", "FACE_REJECT_LEARNED: +$learned, -$forgotten; ${learnedNote(c, plan.sourceId)}; ${learnedNote(c, plan.targetId)}")
         deleteIfEmptyUnnamed(plan.sourceId)
         refreshPhotos(moving.map { it.photoUri })
+        }
+        if (excludedKept > 0) {
+            AppLogger.i("FaceIndex", "FACE_MOVE_EXCLUDED_NOT_CONFIRMED: $excludedKept excluded faces kept on person ${plan.sourceId} without confirming (learned as not person ${plan.targetId})")
+        }
     }
 
     data class RemovePlan(val personId: Long, val pickedFaceId: Long?, val removes: List<Removal>, val learnedBefore: Int) {
@@ -719,6 +881,7 @@ class FaceIndex private constructor(private val context: Context) {
         val person = dao.getPerson(plan.personId) ?: return@withLock
         if (person.unsorted == 1) return@withLock
         val now = System.currentTimeMillis()
+        runInTransaction {
         for (r in plan.removes) if (!r.picked && r.faceId in kept) {
             val f = dao.getFace(r.faceId) ?: continue
             if (f.personId != plan.personId) continue
@@ -758,6 +921,7 @@ class FaceIndex private constructor(private val context: Context) {
         AppLogger.i("FaceIndex", "FACE_REJECT_LEARNED: +$learned from ${if (plan.isCleanup) "정리" else "빼기"}; ${learnedNote(c, plan.personId)} (${going.size} faces in ${uris.size} photos)")
         deleteIfEmptyUnnamed(plan.personId)
         refreshPhotos(uris)
+        }
     }
 
     suspend fun removeFace(faceId: Long) {
@@ -798,7 +962,8 @@ class FaceIndex private constructor(private val context: Context) {
         val toName: String?,
         val sim: Float,
         val secondBestSim: Float?,
-        val secondBestPersonId: Long?
+        val secondBestPersonId: Long?,
+        val isDeferredMove: Boolean = false
     )
 
     data class ReclassifyPlan(
@@ -808,7 +973,10 @@ class FaceIndex private constructor(private val context: Context) {
         val skippedNoAnchor: Int,
         val keptUnchanged: Int,
         val anchorsPerPerson: Map<Long, Pair<String, Int>> = emptyMap(),
-        val revision: Long = 0L
+        val revision: Long = 0L,
+        val deferredMovesTotal: Int = 0,
+        val deferredMovesNoAnchor: Int = 0,
+        val deferredNoAnchorNames: List<String> = emptyList()
     )
 
     /**
@@ -839,31 +1007,54 @@ class FaceIndex private constructor(private val context: Context) {
             ref.put(p.id, true, confirmed.map { FaceClustering.fromBytes(it.embedding) })
             rejects[p.id]?.let { rs -> ref.setRejects(p.id, rs.map { FaceClustering.fromBytes(it.embedding) }) }
         }
+        val deferredIds = dao.getDeferredMoveFaceIds().toHashSet()
         val changes = ArrayList<ReclassifyChange>()
         var kept = 0
         var moves = 0
         var unassigns = 0
-        if (anchoredNamedIds.isNotEmpty()) {
-            for (f in allFaces) {
-                if (f.confirmed == 1 || f.aligned == 0) continue
-                val cur = personMap[f.personId] ?: continue
-                if (cur.unsorted == 1) continue
-                // Never disturb unconfirmed faces of named people that have no confirmed anchors yet
-                if (!cur.name.isNullOrBlank() && cur.id !in anchoredNamedIds) { kept++; continue }
-                val e = FaceClustering.fromBytes(f.embedding)
-                val d = ref.decide(e)
-                val secSim = d.secondBestSim.takeIf { !it.isNaN() }
-                when {
-                    d.kind == FaceClustering.Kind.AUTO_ASSIGN && d.clusterId != null && d.clusterId != f.personId -> {
-                        val toP = personMap[d.clusterId]
-                        changes.add(ReclassifyChange(f.id, f.photoUri, f.personId, cur.name, d.clusterId, toP?.name, d.bestSim, secSim, d.secondBestClusterId))
-                        moves++
+        var deferredTotal = 0
+        var deferredNoAnchor = 0
+        val deferredNoAnchorNames = LinkedHashSet<String>()
+        for (f in allFaces) {
+            if (f.confirmed == 1 || f.aligned == 0) continue
+            val cur = personMap[f.personId] ?: continue
+            if (cur.unsorted == 1) continue
+            val isDeferred = f.id in deferredIds
+            if (isDeferred) deferredTotal++
+            val unanchoredNamed = !cur.name.isNullOrBlank() && cur.id !in anchoredNamedIds
+            if (anchoredNamedIds.isEmpty()) {
+                if (isDeferred && unanchoredNamed) {
+                    deferredNoAnchor++
+                    cur.name?.let { deferredNoAnchorNames.add(it) }
+                } else if (isDeferred) {
+                    deferredNoAnchor++
+                }
+                kept++
+                continue
+            }
+            if (unanchoredNamed && !isDeferred) {
+                kept++
+                continue
+            }
+            val e = FaceClustering.fromBytes(f.embedding)
+            val d = ref.decide(e)
+            val secSim = d.secondBestSim.takeIf { !it.isNaN() }
+            when {
+                d.kind == FaceClustering.Kind.AUTO_ASSIGN && d.clusterId != null && d.clusterId != f.personId -> {
+                    val toP = personMap[d.clusterId]
+                    changes.add(ReclassifyChange(f.id, f.photoUri, f.personId, cur.name, d.clusterId, toP?.name, d.bestSim, secSim, d.secondBestClusterId, isDeferredMove = isDeferred))
+                    moves++
+                }
+                !unanchoredNamed && d.kind == FaceClustering.Kind.NEW && f.personId in anchoredNamedIds -> {
+                    changes.add(ReclassifyChange(f.id, f.photoUri, f.personId, cur.name, null, null, if (d.bestSim.isNaN()) 0f else d.bestSim, secSim, d.secondBestClusterId, isDeferredMove = isDeferred))
+                    unassigns++
+                }
+                else -> {
+                    if (isDeferred && unanchoredNamed) {
+                        deferredNoAnchor++
+                        cur.name?.let { deferredNoAnchorNames.add(it) }
                     }
-                    d.kind == FaceClustering.Kind.NEW && f.personId in anchoredNamedIds -> {
-                        changes.add(ReclassifyChange(f.id, f.photoUri, f.personId, cur.name, null, null, if (d.bestSim.isNaN()) 0f else d.bestSim, secSim, d.secondBestClusterId))
-                        unassigns++
-                    }
-                    else -> kept++
+                    kept++
                 }
             }
         }
@@ -871,9 +1062,20 @@ class FaceIndex private constructor(private val context: Context) {
         AppLogger.i(
             "FaceIndex",
             "FACE_RECLASSIFY_PREVIEW: anchors=$anchorsCount (${anchoredNamedIds.size} people, skippedNoAnchor=$skippedNoAnchor), " +
-                "proposed=${changes.size} (move=$moves, unassign=$unassigns), kept=$kept in ${System.currentTimeMillis() - t0} ms"
+                "proposed=${changes.size} (move=$moves, unassign=$unassigns), deferredTotal=$deferredTotal, deferredNoAnchor=$deferredNoAnchor, kept=$kept in ${System.currentTimeMillis() - t0} ms"
         )
-        ReclassifyPlan(changes, anchorsCount, anchoredNamedIds.size, skippedNoAnchor, kept, anchorsPerPerson, revision = reindexRevision)
+        ReclassifyPlan(
+            changes = changes,
+            confirmedAnchorsCount = anchorsCount,
+            peopleWithAnchors = anchoredNamedIds.size,
+            skippedNoAnchor = skippedNoAnchor,
+            keptUnchanged = kept,
+            anchorsPerPerson = anchorsPerPerson,
+            revision = reindexRevision,
+            deferredMovesTotal = deferredTotal,
+            deferredMovesNoAnchor = deferredNoAnchor,
+            deferredNoAnchorNames = deferredNoAnchorNames.toList()
+        )
     }
 
     /**
@@ -899,6 +1101,7 @@ class FaceIndex private constructor(private val context: Context) {
         val unassignedClustering = FaceClustering()
         var applied = 0
         var staleSkipped = 0
+        runInTransaction {
         for (ch in toApply) {
             val f = dao.getFace(ch.faceId)
             if (f == null || f.personId != ch.fromPersonId || f.confirmed == 1) {
@@ -941,6 +1144,7 @@ class FaceIndex private constructor(private val context: Context) {
         }
         for (pid in touched) deleteIfEmptyUnnamed(pid)
         refreshPhotos(uris)
+        }
         clustering = null
         AppLogger.i(
             "FaceIndex",
@@ -961,16 +1165,18 @@ class FaceIndex private constructor(private val context: Context) {
         val c = clusters()
         val touched = HashSet<Long>()
         var n = 0
-        for (u in uris) {
-            val fs = dao.getFacesForPhoto(u)
-            for (f in fs) { cacheSubtract(c, f); touched.add(f.personId) }
-            if (fs.isNotEmpty()) {
-                dao.deleteAssignmentsForPhoto(u)
-                dao.deleteFacesForPhoto(u)
-                n += fs.size
+        runInTransaction {
+            for (u in uris) {
+                val fs = dao.getFacesForPhoto(u)
+                for (f in fs) { cacheSubtract(c, f); touched.add(f.personId) }
+                if (fs.isNotEmpty()) {
+                    dao.deleteAssignmentsForPhoto(u)
+                    dao.deleteFacesForPhoto(u)
+                    n += fs.size
+                }
             }
+            for (pid in touched) deleteIfEmptyUnnamed(pid)
         }
-        for (pid in touched) deleteIfEmptyUnnamed(pid)
         if (n > 0) AppLogger.i("FaceIndex", "FACES_PHOTO_DELETED: $n faces of ${uris.size} deleted photos removed")
     }
 }

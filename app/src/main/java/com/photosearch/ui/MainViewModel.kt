@@ -249,6 +249,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
+    /** v1.0.18: Re-analyze ONLY photos that have EXIF rotation/flip (no full Index Now needed). */
+    fun startRotatedReindex() {
+        viewModelScope.launch {
+            try {
+                com.photosearch.utils.IndexPrefs.requestRotatedReindex(getApplication())
+                com.photosearch.utils.AppLogger.i("MainViewModel", "ROTATED_REINDEX_REQUESTED: queued rotated-only photo re-analysis")
+                enqueue(ExistingWorkPolicy.REPLACE)
+            } catch (e: Exception) {
+                com.photosearch.utils.AppLogger.e("MainViewModel", "START_FAILED: rotated re-index: ${e.javaClass.simpleName}: ${e.message}", e)
+            }
+        }
+    }
+
     private var loadJob: kotlinx.coroutines.Job? = null
 
     private fun loadPhotos() {

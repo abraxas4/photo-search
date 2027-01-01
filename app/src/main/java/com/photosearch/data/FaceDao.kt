@@ -34,6 +34,12 @@ interface FaceDao {
     @Query("UPDATE faces SET confirmed = 1 WHERE id = :faceId")
     suspend fun setConfirmed(faceId: Long)
 
+    @Query("UPDATE faces SET boxLeft = :left, boxTop = :top, boxRight = :right, boxBottom = :bottom, embedding = :embedding, aligned = :aligned, orphaned = 0 WHERE id = :faceId")
+    suspend fun updateFaceGeometry(faceId: Long, left: Float, top: Float, right: Float, bottom: Float, embedding: ByteArray, aligned: Int)
+
+    @Query("UPDATE faces SET orphaned = 1 WHERE id = :faceId")
+    suspend fun markFaceOrphaned(faceId: Long)
+
     @Query("SELECT COUNT(*) FROM faces WHERE personId = :personId")
     suspend fun countFacesForPerson(personId: Long): Int
 
@@ -128,6 +134,18 @@ interface FaceDao {
 
     @Query("SELECT * FROM face_assignments WHERE faceId = :faceId ORDER BY id DESC")
     suspend fun getAssignmentsForFace(faceId: Long): List<FaceAssignmentEntity>
+
+    @Query("SELECT * FROM face_assignments WHERE faceId = :faceId ORDER BY id DESC LIMIT 1")
+    suspend fun getLatestAssignmentForFace(faceId: Long): FaceAssignmentEntity?
+
+    @Query("""
+        SELECT a.faceId FROM face_assignments a
+        INNER JOIN (
+            SELECT faceId, MAX(id) AS maxId FROM face_assignments GROUP BY faceId
+        ) latest ON a.id = latest.maxId
+        WHERE a.path = 'REINDEX_MOVE_DEFERRED'
+    """)
+    suspend fun getDeferredMoveFaceIds(): List<Long>
 
     @Query("DELETE FROM face_assignments WHERE faceId IN (:faceIds)")
     suspend fun deleteAssignmentsForFaces(faceIds: List<Long>)

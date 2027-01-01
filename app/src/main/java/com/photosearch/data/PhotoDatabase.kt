@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [PhotoEntity::class, PhotoFtsEntity::class, FaceEntity::class, PersonEntity::class, FaceRejectEntity::class, FaceAssignmentEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class PhotoDatabase : RoomDatabase() {
@@ -236,6 +236,14 @@ abstract class PhotoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 8->9 STARTED =====")
+                database.execSQL("ALTER TABLE faces ADD COLUMN orphaned INTEGER NOT NULL DEFAULT 0")
+                com.photosearch.utils.AppLogger.i("PhotoDatabase", "===== MIGRATION 8->9 COMPLETED =====")
+            }
+        }
+
         fun closeInstance() {
             synchronized(this) {
                 INSTANCE?.close()
@@ -246,9 +254,9 @@ abstract class PhotoDatabase : RoomDatabase() {
         fun getInstance(context: Context): PhotoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE?.let { return it }
-                val backupRes = com.photosearch.utils.DbBackup.backupBeforeMigrationIfNeeded(context.applicationContext, 8)
+                val backupRes = com.photosearch.utils.DbBackup.backupBeforeMigrationIfNeeded(context.applicationContext, 9)
                 if (backupRes is com.photosearch.utils.DbBackup.BackupResult.Failed) {
-                    com.photosearch.utils.AppLogger.e("PhotoDatabase", "FACE_DB_BACKUP_ABORT: migration to v8 aborted: ${backupRes.reason}")
+                    com.photosearch.utils.AppLogger.e("PhotoDatabase", "FACE_DB_BACKUP_ABORT: migration to v9 aborted: ${backupRes.reason}")
                     throw IllegalStateException("DB backup failed before migration: ${backupRes.reason}")
                 }
                 val instance = Room.databaseBuilder(
@@ -256,7 +264,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                     PhotoDatabase::class.java,
                     "photo_search.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             com.photosearch.utils.AppLogger.i("PhotoDatabase", "DB_OPEN_OK version=${db.version}")

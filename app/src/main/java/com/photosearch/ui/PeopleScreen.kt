@@ -1,5 +1,8 @@
 package com.photosearch.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
@@ -120,6 +123,16 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun listBackups(): List<java.io.File> = com.photosearch.utils.DbBackup.listBackups(getApplication())
 
+    fun createManualBackup(done: (com.photosearch.utils.DbBackup.BackupResult) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        val res = com.photosearch.utils.DbBackup.createManualBackup(getApplication())
+        withContext(Dispatchers.Main) { done(res) }
+    }
+
+    fun exportBackup(file: java.io.File, destUri: android.net.Uri, done: (Boolean) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        val ok = com.photosearch.utils.DbBackup.exportBackupToUri(getApplication(), file, destUri)
+        withContext(Dispatchers.Main) { done(ok) }
+    }
+
     fun restoreBackup(file: java.io.File, done: (Boolean) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
         val ok = com.photosearch.utils.DbBackup.restoreBackup(getApplication(), file)
         withContext(Dispatchers.Main) { done(ok) }
@@ -205,7 +218,20 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     var reclassifyPlan by remember { mutableStateOf<FaceIndex.ReclassifyPlan?>(null) }
     var reclassifying by remember { mutableStateOf(false) }
     var showBackups by remember { mutableStateOf(false) }
+    var backupsRefreshKey by remember { mutableStateOf(0) }
     var confirmRestore by remember { mutableStateOf<java.io.File?>(null) }
+    var pendingExportFile by remember { mutableStateOf<java.io.File?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-sqlite3")
+    ) { destUri ->
+        val src = pendingExportFile
+        pendingExportFile = null
+        if (destUri != null && src != null) {
+            vm.exportBackup(src, destUri) { ok ->
+                notify(if (ok) "백업을 외부 위치로 내보냈어요" else "백업 내보내기에 실패했어요")
+            }
+        }
+    }
 
     val requestMergePreview: (Long) -> Unit = { personId ->
         scope.launch {
@@ -243,9 +269,9 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                         scope.launch {
                             val plan = vm.planReclassify()
                             reclassifying = false
-                            if (plan.confirmedAnchorsCount == 0) {
+                            if (plan.confirmedAnchorsCount == 0 && plan.deferredMovesNoAnchor == 0) {
                                 notify("확인된 기준 얼굴이 없어요. 각 사람 화면에서 얼굴을 눌러 '본인 맞음'을 먼저 지정해 주세요.")
-                            } else if (plan.changes.isEmpty()) {
+                            } else if (plan.changes.isEmpty() && plan.deferredMovesNoAnchor == 0) {
                                 notify("변경할 얼굴이 없어요 (기준 얼굴 ${plan.confirmedAnchorsCount}개)")
                             } else {
                                 reclassifyPlan = plan
@@ -335,9 +361,9 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
         )
     }
 
-    // v1.0.17: Reclassify preview dialog — defaults "미분류로 분리" to UNCHECKED, shows per-person anchor counts & guidance.
+    // v1.0.18: Reclassify preview dialog — defaults ALL proposals (moves & unassigns) to UNCHECKED, shows deferred moves for unanchored persons.
     reclassifyPlan?.let { rp ->
-        val defaultUnchecked = remember(rp) { rp.changes.filter { it.toPersonId == null }.map { it.faceId }.toSet() }
+        val defaultUnchecked = remember(rp) { rp.changes.map { it.faceId }.toSet() }
         var unchecked by remember(rp) { mutableStateOf(defaultUnchecked) }
         val acceptedIds = rp.changes.map { it.faceId }.filter { it !in unchecked }.toSet()
         val anchorSummary = remember(rp) { rp.anchorsPerPerson.values.joinToString(", ") { "${it.first} ${it.second}개" } }
@@ -353,7 +379,11 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                     if (rp.skippedNoAnchor > 0 || rp.peopleWithAnchors < 2) {
                         Text("확인된 기준 얼굴이 없는 사람(${rp.skippedNoAnchor}명)으로는 얼굴이 옮겨지지 않아요. 섞인 두 사람 모두 '본인 맞음'을 먼저 지정해 주세요.", style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("'미분류' 분리는 기본 해제되어 있어요. 필요한 항목만 체크하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (rp.deferredMovesNoAnchor > 0) {
+                        val namesHint = if (rp.deferredNoAnchorNames.isNotEmpty()) " (${rp.deferredNoAnchorNames.joinToString(", ")})" else ""
+                        Text("재색인에서 보류된 이동 ${rp.deferredMovesNoAnchor}건이 기준 얼굴 없는 인물에 남아 있어요$namesHint. 해당 인물의 얼굴에서 '본인 맞음'을 지정하면 제안에 표시돼요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Text("모든 이동·분리 제안은 기본 해제되어 있어요. 확인한 항목만 체크하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(rp.changes, key = { it.faceId }) { ch ->
@@ -371,7 +401,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                                 FaceThumb(ch.faceId, vm, 40.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text("${ch.fromName ?: "이름 없음"} → ${ch.toName ?: "미분류"}", style = MaterialTheme.typography.bodyMedium)
-                                    Text("유사도 ${"%.2f".format(ch.sim)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("유사도 ${"%.2f".format(ch.sim)}${if (ch.isDeferredMove) " · 재색인 보류 이동" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -395,31 +425,51 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     }
 
     if (showBackups) {
-        val backups = remember(showBackups) { vm.listBackups() }
+        val backups = remember(showBackups, backupsRefreshKey) { vm.listBackups() }
         AlertDialog(
             onDismissRequest = { showBackups = false },
             title = { Text("DB 백업 목록 (${backups.size}개)") },
             text = {
-                if (backups.isEmpty()) {
-                    Text("저장된 DB 백업이 없어요. 마이그레이션이나 재분류 적용 시 자동으로 생성돼요.")
-                } else {
-                    LazyColumn(Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(backups, key = { it.name }) { f ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable { showBackups = false; confirmRestore = f }.padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(f.name, style = MaterialTheme.typography.bodySmall)
-                                    Text("${f.length() / 1024} KB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("앱 삭제 시 내부 백업도 지워집니다. 중요한 백업은 '내보내기'로 외부 폴더에 보관하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (backups.isEmpty()) {
+                        Text("저장된 DB 백업이 없어요. 아래 '지금 백업'으로 만들거나 마이그레이션·재분류 시 자동 생성돼요.")
+                    } else {
+                        LazyColumn(Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(backups, key = { it.name }) { f ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(f.name, style = MaterialTheme.typography.bodySmall)
+                                        Text("${f.length() / 1024} KB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    TextButton(onClick = {
+                                        pendingExportFile = f
+                                        exportLauncher.launch(f.name)
+                                    }) { Text("내보내기") }
+                                    TextButton(onClick = { showBackups = false; confirmRestore = f }) { Text("복원") }
                                 }
-                                Text("복원", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showBackups = false }) { Text("닫기") } }
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.createManualBackup { res ->
+                        backupsRefreshKey++
+                        when (res) {
+                            is com.photosearch.utils.DbBackup.BackupResult.Success -> notify("백업을 만들었어요 (${res.file.name})")
+                            is com.photosearch.utils.DbBackup.BackupResult.Failed -> notify("백업 실패: ${res.reason}")
+                            else -> notify("백업할 데이터가 아직 없어요")
+                        }
+                    }
+                }) { Text("지금 백업") }
+            },
+            dismissButton = { TextButton(onClick = { showBackups = false }) { Text("닫기") } }
         )
     }
 

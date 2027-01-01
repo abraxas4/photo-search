@@ -39,6 +39,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var showLogs by remember { mutableStateOf(false) }
     var showPeople by remember { mutableStateOf(false) }
     var confirmFullReindex by remember { mutableStateOf(false) }
+    var confirmRotatedReindex by remember { mutableStateOf(false) }
     // Hoisted so the grid keeps its scroll position across list updates and screen switches
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     // v1.0.14: long-press selection in the photo grid
@@ -246,6 +247,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     isIndexing = uiState.isIndexing,
                     status = uiState.indexingStatus,
                     onIndexNowClick = { confirmFullReindex = true },
+                    onRotatedReindexClick = { confirmRotatedReindex = true },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
                 
@@ -293,6 +295,25 @@ fun MainScreen(viewModel: MainViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { confirmFullReindex = false }) { Text("취소") }
+            }
+        )
+    }
+
+    if (confirmRotatedReindex) {
+        AlertDialog(
+            onDismissRequest = { confirmRotatedReindex = false },
+            title = { Text("회전된 사진만 재분석할까요?") },
+            text = {
+                Text(
+                    "EXIF 회전 정보가 있는 사진만 골라 글자(OCR), 사물, 얼굴을 다시 분석합니다. " +
+                        "전체 다시 인덱싱보다 훨씬 빠르며, 붙여둔 사람 이름과 확인된 얼굴은 유지됩니다."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmRotatedReindex = false; viewModel.startRotatedReindex() }) { Text("회전 사진 재분석") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRotatedReindex = false }) { Text("취소") }
             }
         )
     }
@@ -401,6 +422,7 @@ fun IndexingStatusCard(
     isIndexing: Boolean,
     status: String,
     onIndexNowClick: () -> Unit,
+    onRotatedReindexClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -560,6 +582,12 @@ fun IndexingStatusCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Index Now (full re-index)")
+                }
+                OutlinedButton(
+                    onClick = onRotatedReindexClick,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("회전된 사진만 재분석")
                 }
             }
         }

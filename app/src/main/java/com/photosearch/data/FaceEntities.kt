@@ -30,7 +30,12 @@ data class FaceEntity(
      * (unreliable: such faces go to the "자동 분류 안 됨" bucket and never count as evidence for anyone).
      * Faces stored before v1.0.13 start as 1 (unknown); Index Now sets the real value.
      */
-    val aligned: Int = 1
+    val aligned: Int = 1,
+    /**
+     * v1.0.18: 1 = user-confirmed face whose box was not re-detected during reindex;
+     * preserved as orphaned rather than deleted (logged FACE_CONFIRMED_KEPT_UNMATCHED).
+     */
+    @ColumnInfo(defaultValue = "0") val orphaned: Int = 0
 )
 
 /** A cluster of faces = one person. name is null until the user names it. */

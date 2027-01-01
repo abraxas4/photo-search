@@ -5,13 +5,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Full re-index generation. "Index Now" raises the target; every photo whose indexGen is below it gets the
+ * Full re-index generation and rotated-only re-index flag.
+ * "Index Now" raises the target; every photo whose indexGen is below it gets the
  * full pipeline again (one photo at a time, persisted per photo, so a kill resumes where it stopped).
  */
 object IndexPrefs {
     private const val PREFS = "indexing"
     private const val KEY_TARGET_GEN = "full_reindex_target_gen"
+    private const val KEY_ROTATED_REINDEX = "rotated_only_reindex_pending"
+    private const val KEY_PLACE_ALIAS_VER = "place_alias_version"
+    private const val KEY_COUNTRY_ALIAS_VER = "country_alias_version"
+    private const val KEY_TEXT_NORM_VER = "text_norm_backfill_version"
+
     private val _target = MutableStateFlow(-1)
+    private val _rotatedPending = MutableStateFlow(false)
 
     fun targetGen(context: Context): Int {
         val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_TARGET_GEN, 0)
@@ -27,5 +34,43 @@ object IndexPrefs {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_TARGET_GEN, next).commit()
         _target.value = next
         return next
+    }
+
+    /**
+     * v1.0.18: Syncs targetGen to the restored DB's MAX(indexGen) and resets cheap idempotent
+     * backfill flags so restoring a backup never auto-triggers a full re-index.
+     */
+    fun syncAfterRestore(context: Context, restoredMaxGen: Int) {
+        val safeGen = maxOf(0, restoredMaxGen)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_TARGET_GEN, safeGen)
+            .putBoolean(KEY_ROTATED_REINDEX, false)
+            .putInt(KEY_PLACE_ALIAS_VER, 0)
+            .putInt(KEY_COUNTRY_ALIAS_VER, 0)
+            .putInt(KEY_TEXT_NORM_VER, 0)
+            .commit()
+        _target.value = safeGen
+        _rotatedPending.value = false
+    }
+
+    /** v1.0.18: Queue a pass that re-analyzes ONLY photos with non-zero EXIF rotation/flip. */
+    fun requestRotatedReindex(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_ROTATED_REINDEX, true)
+            .commit()
+        _rotatedPending.value = true
+    }
+
+    fun isRotatedReindexPending(context: Context): Boolean {
+        val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ROTATED_REINDEX, false)
+        if (_rotatedPending.value != v) _rotatedPending.value = v
+        return v
+    }
+
+    fun clearRotatedReindex(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_ROTATED_REINDEX, false)
+            .commit()
+        _rotatedPending.value = false
     }
 }
