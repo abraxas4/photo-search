@@ -1481,7 +1481,7 @@ class FaceIndex private constructor(private val context: Context) {
      * Selected faces become confirmed anchors of that person and are learned as '아님' for the source.
      * Unselected faces stay and are not learned. Returns null if the backup failed or nothing could be moved.
      */
-    suspend fun splitFacesToNewPerson(sourceId: Long, faceIds: Set<Long>, intoPersonId: Long? = null): SplitCreateResult? = withEditLock {
+    suspend fun splitFacesToNewPerson(sourceId: Long, faceIds: Set<Long>, intoPersonId: Long? = null, allowedConfirmed: Set<Long>? = null): SplitCreateResult? = withEditLock {
         val source = dao.getPerson(sourceId) ?: return@withEditLock null
         if (source.unsorted == 1 || faceIds.isEmpty()) return@withEditLock null
         val backupBytes = backupBeforeFaceEdit("face_split") ?: return@withEditLock null
@@ -1498,6 +1498,10 @@ class FaceIndex private constructor(private val context: Context) {
                 val f = dao.getFace(id) ?: continue
                 if (f.personId != sourceId) {
                     AppLogger.w("FaceIndex", "FACE_SPLIT_STALE: face $id is no longer on person $sourceId; skipped")
+                    continue
+                }
+                if (allowedConfirmed != null && f.confirmed == 1 && id !in allowedConfirmed) {
+                    AppLogger.w("FaceIndex", "FACE_SPLIT_ANCHOR_PROTECTED: face $id is a confirmed face of person $sourceId and was not explicitly included; not moved, not learned as '아님'")
                     continue
                 }
                 cacheSubtract(c, f)
@@ -1814,7 +1818,7 @@ class FaceIndex private constructor(private val context: Context) {
             count <= limit
         }
         if (history.size > kept.size) {
-            AppLogger.i("FaceIndex", "FACE_ANCHOR_HISTORY_TRIMMED: ${history.size - kept.size} oldest anchor-save records removed from undo history; keeping $limit per person (FACE_ANCHOR_UNDO_HISTORY, NEEDS APPROVAL). Saved faces are unchanged")
+            AppLogger.i("FaceIndex", "FACE_ANCHOR_HISTORY_TRIMMED: ${history.size - kept.size} oldest anchor-save records removed from undo history; keeping $limit per person (FACE_ANCHOR_UNDO_HISTORY, approved 2027-01-02 20:37 KST). Saved faces are unchanged")
         }
         val arr = org.json.JSONArray()
         for (b in kept) {
@@ -1825,13 +1829,38 @@ class FaceIndex private constructor(private val context: Context) {
         anchorPrefs().edit().putString("history", arr.toString()).remove("last").commit()
     }
 
+    private val reanalysisPaths = setOf("CONFIRMED_KEPT", "ORPHAN_REUSED", "CONFIRMED_KEPT_UNMATCHED")
+    private val undoMapLogSeen = HashSet<String>()
+    private class UndoMatch(val face: FaceEntity?, val laterReanalysis: List<Long> = emptyList(), val reason: String = "")
+
+    /** v1.0.30: reanalysis keeps the face and only appends preservation records; those are not user changes. */
+    private suspend fun resolveUndo(s: SavedAnchor): UndoMatch {
+        val f = dao.getFace(s.faceId) ?: return UndoMatch(null, reason = "face no longer exists in photo " + s.photoUri)
+        if (f.photoUri != s.photoUri) return UndoMatch(null, reason = "face belongs to another photo")
+        if (f.personId != s.personId) return UndoMatch(null, reason = "face moved to person " + f.personId)
+        val original = dao.getAssignmentsForFace(f.id).firstOrNull { it.id == s.assignmentId }
+        if (original == null) return UndoMatch(null, reason = "original save assignment ${s.assignmentId} missing")
+        val later = dao.getAssignmentsForFace(f.id).filter { it.id > s.assignmentId }.sortedBy { it.id }
+        val changed = later.firstOrNull {
+            it.path !in reanalysisPaths || it.personId != s.personId || (it.photoUri.isNotEmpty() && it.photoUri != s.photoUri)
+        }
+        if (changed != null) return UndoMatch(null, reason = "later assignment ${changed.id} (${changed.path}) changed the face")
+        return UndoMatch(f, later.map { it.id })
+    }
+
     private suspend fun undoableFaces(b: AnchorBatch, personId: Long): List<Long> {
         val out = ArrayList<Long>()
+        val unmapped = ArrayList<String>()
         for (s in b.faces) {
             if (s.personId != personId) continue
-            val f = dao.getFace(s.faceId) ?: continue
-            if (f.personId == s.personId && f.photoUri == s.photoUri && dao.getLatestAssignmentForFace(f.id)?.id == s.assignmentId) out.add(f.id)
+            val m = resolveUndo(s)
+            if (m.face != null) out.add(m.face.id)
+            else {
+                val msg = "batch ${b.id} face ${s.faceId}: ${m.reason}"
+                if (undoMapLogSeen.add(msg)) unmapped.add(msg)
+            }
         }
+        if (unmapped.isNotEmpty()) AppLogger.w("FaceIndex", "FACE_ANCHOR_UNDO_UNMAPPED: person $personId: ${unmapped.size} undo entries cannot be mapped; ${unmapped.joinToString("; ")}")
         return out
     }
 
@@ -1962,19 +1991,30 @@ class FaceIndex private constructor(private val context: Context) {
         val retained = ArrayList<SavedAnchor>()
         val newer = history.takeWhile { it.id != b.id }
         runInTransaction {
+            val unmapped = ArrayList<String>()
             for (s in b.faces) {
-                val f = dao.getFace(s.faceId)
-                if (f == null || f.personId != s.personId || f.photoUri != s.photoUri || dao.getLatestAssignmentForFace(f.id)?.id != s.assignmentId) {
+                val m = resolveUndo(s)
+                val f = m.face
+                if (f == null) {
                     skipped++
+                    unmapped.add("face ${s.faceId}: ${m.reason}")
+                    val current = dao.getFace(s.faceId)
                     // A later save of the same face is still in history: keep this record so it can be undone after that later save.
-                    if (f != null && f.personId == s.personId && f.photoUri == s.photoUri &&
+                    if (current != null && current.personId == s.personId && current.photoUri == s.photoUri &&
                         newer.any { nb -> nb.faces.any { it.faceId == s.faceId && it.assignmentId > s.assignmentId } }) retained.add(s)
                     continue
                 }
-                dao.setConfirmedAndOrphaned(f.id, s.prevConfirmed, s.prevOrphaned)
+                // If reanalysis no longer found the face, keep it orphaned so it does not duplicate a newly detected face.
+                val orphaned = if (m.laterReanalysis.isNotEmpty() && f.orphaned == 1) 1 else s.prevOrphaned
+                dao.setConfirmedAndOrphaned(f.id, s.prevConfirmed, orphaned)
+                for (id in m.laterReanalysis) dao.deleteAssignment(id)
                 dao.deleteAssignment(s.assignmentId)
+                if (m.laterReanalysis.isNotEmpty()) {
+                    AppLogger.i("FaceIndex", "FACE_ANCHOR_UNDO_REINDEX: batch ${b.id} face ${s.faceId} -> ${f.id}; removed ${m.laterReanalysis.size} reanalysis records; orphaned=$orphaned")
+                }
                 n++
             }
+            if (unmapped.isNotEmpty()) AppLogger.w("FaceIndex", "FACE_ANCHOR_UNDO_UNMAPPED: undo batch ${b.id}: ${unmapped.size} entries skipped; ${unmapped.joinToString("; ")}")
         }
         clustering = null
         storeAnchorHistory(history.flatMap { h ->

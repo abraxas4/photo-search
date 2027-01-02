@@ -106,10 +106,10 @@ class V1026FixesTest {
         assertTrue(ui.contains("onClick = { confirm = selected to null }"))
         assertTrue(ui.contains("confirm = selected to t.id"))
         val c = ui.substring(ui.indexOf("fun SplitConfirmScreen"))
-        assertTrue(c.contains("faces.filter { it.confirmed == 1 }"))
-        assertTrue(c.contains("it !in anchors || it in includedAnchors"))
+        assertTrue(c.contains("vm.currentFacesForSelection(sourcePersonId)"))
+        assertTrue(src("ui/AnchorSelection.kt").contains("id !in anchors || id in includedAnchors"))
         assertTrue(c.contains("FACE_SPLIT_ANCHOR_SELECTED"))
-        assertTrue(c.contains("onConfirm(finalIds)"))
+        assertTrue(c.contains("onConfirm(finalIds, allowed)"))
     }
 
     // ---------- MEDIUM 2: top-1 among other persons ----------

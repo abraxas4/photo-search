@@ -47,7 +47,7 @@ object Limits {
     /** APPROVED by user on 2027-01-02 20:10 KST ("편리할것같은것은 전부 적용") (new in v1.0.28): number of unnamed persons shown in the merge hint before "외 N명". Display only; the user can expand the list (FACE_MERGE_HINT_DISPLAY). */
     const val FACE_MERGE_HINT_DISPLAY_NAMES = 3
 
-    /** PROPOSAL (new in v1.0.29, NEEDS APPROVAL): number of recent anchor saves per person that can be undone as a batch. Older undo records are removed; saved faces are unchanged (FACE_ANCHOR_HISTORY_TRIMMED). */
+    /** APPROVED by user on 2027-01-02 20:37 KST (new in v1.0.29): number of recent anchor saves per person that can be undone as a batch. Older undo records are removed; saved faces are unchanged (FACE_ANCHOR_HISTORY_TRIMMED). */
     const val FACE_ANCHOR_UNDO_HISTORY = 10
 
     /** APPROVED by user on 2027-01-02: other v1.0.27 behaviour (low-space deletion of old automatic backups, one-time edit without backup after explicit confirmation, excluding warned faces initially when saving anchors, merge hint). */
@@ -57,7 +57,7 @@ object Limits {
 
     fun lines(): List<String> = listOf(
         "Pre-edit backups (v1.0.27, approved 2027-01-02): keep the most recent FACE_EDIT_BACKUP_KEEP=$FACE_EDIT_BACKUP_KEEP automatic backups; also the first automatic backup of each day is kept (v1.0.28, approved 2027-01-02 20:10 KST); insufficient storage allows an edit only after explicit user confirmation; merge hint shows $FACE_MERGE_HINT_DISPLAY_NAMES names (v1.0.28, approved 2027-01-02 20:10 KST)",
-        "Anchor save undo history (v1.0.29, NEEDS APPROVAL): FACE_ANCHOR_UNDO_HISTORY=$FACE_ANCHOR_UNDO_HISTORY recent saves per person",
+        "Anchor save undo history (v1.0.29, approved 2027-01-02 20:37 KST): FACE_ANCHOR_UNDO_HISTORY=$FACE_ANCHOR_UNDO_HISTORY recent saves per person",
         "GPS landmark radius: ${LandmarkFinder.LANDMARK_DISTANCE_KM} km, top 10 (approved)",
         "Vision landmark threshold: ${VisionLandmarkClassifier.LANDMARK_CONFIDENCE_THRESHOLD} (approved)",
         "Battery: index only when >= ${BatteryUtils.MIN_BATTERY_PERCENT}% or charging (approved)",

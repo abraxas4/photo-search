@@ -117,6 +117,13 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun planRemove(faceId: Long) = withContext(Dispatchers.Default) { faces.planRemove(faceId) }
 
     // ---- v1.0.25 face split ----
+    suspend fun currentFacesForSelection(personId: Long) = withContext(Dispatchers.IO) { try { faces.facesForSelection(personId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "current faces read failed", e); null } }
+    suspend fun saveAnchorBatchWithResult(personId: Long, ids: Set<Long>): YearSaveResult = withContext(Dispatchers.IO) {
+        try { YearSaveResult(faces.saveAnchorBatch(personId, ids), ids.size) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { AppLogger.e("People", "save anchors failed", e); YearSaveResult(0, ids.size, e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName) }
+    }
+    suspend fun splitFacesProtected(sourceId: Long, ids: Set<Long>, into: Long?, allowedConfirmed: Set<Long>) = withContext(Dispatchers.IO) { try { faces.splitFacesToNewPerson(sourceId, ids, into, allowedConfirmed) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "split failed", e); null } }
     suspend fun facesForSelection(personId: Long) = withContext(Dispatchers.IO) { try { faces.facesForSelection(personId) } catch (e: Exception) { AppLogger.e("People", "selection list failed", e); emptyList() } }
     suspend fun splitFacesToNewPerson(sourceId: Long, ids: Set<Long>, into: Long? = null) = withContext(Dispatchers.IO) { try { faces.splitFacesToNewPerson(sourceId, ids, into) } catch (e: Exception) { AppLogger.e("People", "split failed", e); null } }
     suspend fun planSplitCleanup(sourceId: Long, targetId: Long?) = withContext(Dispatchers.Default) { try { faces.planSplitCleanup(sourceId, targetId) } catch (e: Exception) { AppLogger.e("People", "split cleanup plan failed", e); null } }
@@ -1035,6 +1042,18 @@ fun PersonDetailScreen(
         FaceSelectScreen(
             person = person, vm = vm, onCancel = { selecting = false },
             unnamedTargets = all.filter { it.id != person.id && !it.isUnsorted && it.name.isNullOrBlank() },
+            onProtectedMove = { ids, into, allowedConfirmed ->
+                selecting = false
+                scope.launch {
+                    val r = vm.splitFacesProtected(person.id, ids, into, allowedConfirmed)
+                    val skippedFaces = ids.size - (r?.moved ?: 0)
+                    if (r == null) notify("옮기지 못했어요 (백업 실패 또는 얼굴 상태 변경). 로그를 확인해 주세요")
+                    else {
+                        notify("${r.moved}개를 이름 없음 ${r.newPersonId}(으)로 옮겼어요 · 백업 폴더 ${mb(r.backupBytes)}" + if (skippedFaces > 0) " · ${skippedFaces}개는 상태가 바뀌어 옮기지 않았어요" else "")
+                        if (into == null) createdPerson = r.newPersonId
+                    }
+                }
+            },
             onNewPerson = { ids ->
                 selecting = false
                 scope.launch {
