@@ -333,7 +333,7 @@ abstract class PhotoDatabase : RoomDatabase() {
                         updated++
                         batchUpdated++
                     }
-                    com.photosearch.utils.AppLogger.i("PhotoDatabase", "SEARCH_TEXT_REBUILD_BATCH: migration 10->11 batch $batchNo: ${ids.size} rows (rowid<=$lastRowId), $batchUpdated updated (batch size $batchSize, NEEDS APPROVAL)")
+                    com.photosearch.utils.AppLogger.i("PhotoDatabase", "SEARCH_TEXT_REBUILD_BATCH: migration 10->11 batch $batchNo: ${ids.size} rows (rowid<=$lastRowId), $batchUpdated updated (batch size $batchSize, approved 2027-01-02 09:02 KST)")
                     if (ids.size < batchSize) break
                 }
                 // v1.0.23: Room drops the FTS sync triggers before migrations, so the FTS index must be rebuilt after

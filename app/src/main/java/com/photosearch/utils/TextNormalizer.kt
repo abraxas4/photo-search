@@ -240,7 +240,7 @@ object TextNormalizer {
                 sdb.endTransaction()
             }
             if (batch.isEmpty()) { batchNo--; break }
-            AppLogger.i("TextNormalizer", "SEARCH_TEXT_REBUILD_BATCH: backfill v$BACKFILL_VERSION batch $batchNo: ${batch.size} rows (rowid<=$lastRowId), $batchChanged updated (batch size $batchSize, NEEDS APPROVAL)")
+            AppLogger.i("TextNormalizer", "SEARCH_TEXT_REBUILD_BATCH: backfill v$BACKFILL_VERSION batch $batchNo: ${batch.size} rows (rowid<=$lastRowId), $batchChanged updated (batch size $batchSize, approved 2027-01-02 09:02 KST)")
             if (batch.size < batchSize) break
         }
         AppLogger.i("TextNormalizer", "TEXT_STORED_KEPT_ORIGINAL: stored OCR/location/landmark/person text of $rows photos left unchanged; digit-Hangul joined forms written only to searchText ($digitHangulDerived photos have spaced digit-Hangul) (v$BACKFILL_VERSION)")
@@ -287,7 +287,7 @@ object TextNormalizer {
                 sdb.endTransaction()
             }
             if (batch.isEmpty()) { batchNo--; break }
-            if (batchChanged > 0) AppLogger.i("TextNormalizer", "SEARCH_TEXT_REBUILD_BATCH: refresh ($reason) batch $batchNo: ${batch.size} rows, $batchChanged updated (batch size $batchSize, NEEDS APPROVAL)")
+            if (batchChanged > 0) AppLogger.i("TextNormalizer", "SEARCH_TEXT_REBUILD_BATCH: refresh ($reason) batch $batchNo: ${batch.size} rows, $batchChanged updated (batch size $batchSize, approved 2027-01-02 09:02 KST)")
             if (batch.size < batchSize) break
         }
         if (n > 0) AppLogger.i("TextNormalizer", "SEARCH_TEXT_REFRESHED: $n photos ($reason)")

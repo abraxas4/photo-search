@@ -7,17 +7,17 @@ import com.photosearch.ui.ResultListDebounce
 
 /** All limits/thresholds in one place (logged at worker start, shown on the Logs/info screen). */
 object Limits {
-    /** NEEDS APPROVAL (awaiting user approval since v1.0.17): minimum Korean stem length after particle stripping (prevents e.g. '회의' -> '회'). */
+    /** APPROVED by user on 2027-01-02 09:02 KST (since v1.0.17): minimum Korean stem length after particle stripping (prevents e.g. '회의' -> '회'). */
     const val MIN_PARTICLE_STEM_LEN = 2
 
-    /** NEEDS APPROVAL (awaiting user approval since v1.0.17): minimum term length for FTS prefix '*' wildcard (prevents 1-char prefix false positives). */
+    /** APPROVED by user on 2027-01-02 09:02 KST (since v1.0.17): minimum term length for FTS prefix '*' wildcard (prevents 1-char prefix false positives). */
     const val MIN_PREFIX_TERM_LEN = 2
 
-    /** NEEDS APPROVAL (new in v1.0.18): minimum IoU to match an old face box to a re-detected face box on the same photo during reindex. */
+    /** APPROVED by user on 2027-01-02 09:02 KST (new in v1.0.18): minimum IoU to match an old face box to a re-detected face box on the same photo during reindex. */
     const val FACE_REINDEX_MATCH_MIN_IOU = 0.30f
 
     /**
-     * NEEDS APPROVAL (new in v1.0.22): internal performance parameter, not a content rule. Number of photo rows read and
+     * APPROVED by user on 2027-01-02 09:02 KST (new in v1.0.22): internal performance parameter, not a content rule. Number of photo rows read and
      * updated per batch when rebuilding photos.searchText (DB migration 10->11 and the text backfill), so the whole
      * table is never held in memory at once. Each batch is logged (SEARCH_TEXT_REBUILD_BATCH).
      */
@@ -41,11 +41,14 @@ object Limits {
     /** APPROVED by user on 2027-01-02 (new in v1.0.27): number of automatic pre-edit DB backups kept. Older automatic ones are deleted when a new one is made (FACE_DB_BACKUP_ROTATED). Manual, imported, migration and pre-restore backups are never rotated. */
     const val FACE_EDIT_BACKUP_KEEP = 3
 
-    /** v1.0.28: in addition to the newest FACE_EDIT_BACKUP_KEEP, the first automatic pre-edit backup of each calendar day is kept. Under low space, non-daily backups are deleted first; daily ones only if needed. */
+    /** APPROVED by user on 2027-01-02 20:10 KST ("편리할것같은것은 전부 적용") (new in v1.0.28): in addition to the newest FACE_EDIT_BACKUP_KEEP, the first automatic pre-edit backup of each calendar day is kept. Under low space, non-daily backups are deleted first; daily ones only if needed. */
     const val FACE_EDIT_BACKUP_KEEP_DAILY_FIRST = "keep the first automatic pre-edit backup of each day in addition to FACE_EDIT_BACKUP_KEEP"
 
-    /** PROPOSAL (new in v1.0.28, NEEDS APPROVAL): number of unnamed persons shown in the merge hint before "외 N명". Display only; the user can expand the list (FACE_MERGE_HINT_DISPLAY). */
+    /** APPROVED by user on 2027-01-02 20:10 KST ("편리할것같은것은 전부 적용") (new in v1.0.28): number of unnamed persons shown in the merge hint before "외 N명". Display only; the user can expand the list (FACE_MERGE_HINT_DISPLAY). */
     const val FACE_MERGE_HINT_DISPLAY_NAMES = 3
+
+    /** PROPOSAL (new in v1.0.29, NEEDS APPROVAL): number of recent anchor saves per person that can be undone as a batch. Older undo records are removed; saved faces are unchanged (FACE_ANCHOR_HISTORY_TRIMMED). */
+    const val FACE_ANCHOR_UNDO_HISTORY = 10
 
     /** APPROVED by user on 2027-01-02: other v1.0.27 behaviour (low-space deletion of old automatic backups, one-time edit without backup after explicit confirmation, excluding warned faces initially when saving anchors, merge hint). */
 
@@ -53,7 +56,8 @@ object Limits {
     val FACE_SPLIT_MARGIN_LOG_VALUES = listOf(0.05f, 0.10f, 0.15f)
 
     fun lines(): List<String> = listOf(
-        "Pre-edit backups (v1.0.27, approved 2027-01-02): keep the most recent FACE_EDIT_BACKUP_KEEP=$FACE_EDIT_BACKUP_KEEP automatic backups; also the first automatic backup of each day is kept (v1.0.28); insufficient storage allows an edit only after explicit user confirmation; merge hint shows $FACE_MERGE_HINT_DISPLAY_NAMES names (v1.0.28, NEEDS APPROVAL)",
+        "Pre-edit backups (v1.0.27, approved 2027-01-02): keep the most recent FACE_EDIT_BACKUP_KEEP=$FACE_EDIT_BACKUP_KEEP automatic backups; also the first automatic backup of each day is kept (v1.0.28, approved 2027-01-02 20:10 KST); insufficient storage allows an edit only after explicit user confirmation; merge hint shows $FACE_MERGE_HINT_DISPLAY_NAMES names (v1.0.28, approved 2027-01-02 20:10 KST)",
+        "Anchor save undo history (v1.0.29, NEEDS APPROVAL): FACE_ANCHOR_UNDO_HISTORY=$FACE_ANCHOR_UNDO_HISTORY recent saves per person",
         "GPS landmark radius: ${LandmarkFinder.LANDMARK_DISTANCE_KM} km, top 10 (approved)",
         "Vision landmark threshold: ${VisionLandmarkClassifier.LANDMARK_CONFIDENCE_THRESHOLD} (approved)",
         "Battery: index only when >= ${BatteryUtils.MIN_BATTERY_PERCENT}% or charging (approved)",
@@ -62,12 +66,12 @@ object Limits {
         "FACE_DETECTOR_MIN_FACE_SIZE: ${FaceConfig.FACE_DETECTOR_MIN_FACE_SIZE} of image width (ML Kit default, provisional)",
         "Max faces per photo: ${FaceConfig.FACE_MAX_PER_PHOTO}",
         "Face move (FACE_REASSIGN): move-along needs sim_target >= ${FaceConfig.FACE_AUTO_ASSIGN_SIM} (approved); move-along faces are NOT added to reject list (v1.0.16, FACE_MOVEALONG_NOT_REJECTED); excluded faces are NOT confirmed (v1.0.18, FACE_MOVE_EXCLUDED_NOT_CONFIRMED)",
-        "Face reindex matching (v1.0.18, NEEDS APPROVAL): FACE_REINDEX_MATCH_MIN_IOU=$FACE_REINDEX_MATCH_MIN_IOU (IoU-only 1:1 over all faces of the photo since v1.0.19; center-distance fallback removed); unmatched confirmed faces are kept as orphaned (FACE_CONFIRMED_KEPT_UNMATCHED, never deleted, not anchors)",
+        "Face reindex matching (v1.0.18, approved 2027-01-02 09:02 KST): FACE_REINDEX_MATCH_MIN_IOU=$FACE_REINDEX_MATCH_MIN_IOU (IoU-only 1:1 over all faces of the photo since v1.0.19; center-distance fallback removed); unmatched confirmed faces are kept as orphaned (FACE_CONFIRMED_KEPT_UNMATCHED, never deleted, not anchors)",
         "RESULTS_DEBOUNCE_MS: ${ResultListDebounce.RESULTS_DEBOUNCE_MS} ms (provisional, approved in principle)",
         "Viewer zoom (v1.0.14): double-tap ${com.photosearch.ui.ZoomMath.DOUBLE_TAP_SCALE}x, max pinch ${com.photosearch.ui.ZoomMath.MAX_SCALE.toInt()}x; zoomed image decoded at full resolution unless the bitmap would exceed a quarter of the free heap (16-96 MB) - then downsampled, logged ZOOM_IMAGE_CAPPED",
         "Face split (v1.0.25, approved 2027-01-02): FACE_SPLIT_MARGIN=$FACE_SPLIT_MARGIN, FACE_SPLIT_TOP_K=$FACE_SPLIT_TOP_K, rule: $FACE_SPLIT_BEAT_ALL_RULE, rule: $FACE_SPLIT_SAME_PHOTO_RULE",
-        "searchText rebuild batch (v1.0.22, NEEDS APPROVAL): SEARCH_TEXT_REBUILD_BATCH_ROWS=$SEARCH_TEXT_REBUILD_BATCH_ROWS rows per batch (performance only, logged SEARCH_TEXT_REBUILD_BATCH)",
-        "Search (v1.0.18): particle-strip min stem=$MIN_PARTICLE_STEM_LEN (NEEDS APPROVAL), FTS prefix '*' min Korean term len=$MIN_PREFIX_TERM_LEN (NEEDS APPROVAL); Latin terms use word-boundary non-tags FTS + exact JSON tag label match (no substring LIKE); v1.0.20 splits only Latin<->Hangul boundaries, only in the search-only searchText column (original text kept for display; digit<->Hangul and digit<->Latin never split)"
+        "searchText rebuild batch (v1.0.22, approved 2027-01-02 09:02 KST): SEARCH_TEXT_REBUILD_BATCH_ROWS=$SEARCH_TEXT_REBUILD_BATCH_ROWS rows per batch (performance only, logged SEARCH_TEXT_REBUILD_BATCH)",
+        "Search (v1.0.18): particle-strip min stem=$MIN_PARTICLE_STEM_LEN (approved 2027-01-02 09:02 KST), FTS prefix '*' min Korean term len=$MIN_PREFIX_TERM_LEN (approved 2027-01-02 09:02 KST); Latin terms use word-boundary non-tags FTS + exact JSON tag label match (no substring LIKE); v1.0.20 splits only Latin<->Hangul boundaries, only in the search-only searchText column (original text kept for display; digit<->Hangul and digit<->Latin never split)"
     )
 
     fun describe(): String = lines().joinToString("; ")

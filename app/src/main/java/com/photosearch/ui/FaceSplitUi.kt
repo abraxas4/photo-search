@@ -312,19 +312,24 @@ fun SplitConfirmScreen(sourceLabel: String, faces: List<FaceEntity>, vm: PeopleV
 /** v1.0.27: shows the faces before saving them as anchors. Faces that look more like another person start excluded. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, vm: PeopleViewModel, onBack: () -> Unit, onConfirm: (Set<Long>) -> Unit) {
-    var checks by remember(faces) { mutableStateOf<List<FaceIndex.AnchorCheck>?>(null) }
-    var excluded by remember(faces) { mutableStateOf(emptySet<Long>()) }
+fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, vm: PeopleViewModel, onBack: () -> Unit, allowYearScreen: Boolean = true, onConfirm: (Set<Long>) -> Unit) {
+    var checks by remember(personId) { mutableStateOf<List<FaceIndex.AnchorCheck>?>(null) }
+    var selection by remember(personId) { mutableStateOf(AnchorSelection()) }
+    var checking by remember(personId) { mutableStateOf(true) }
     var byYear by remember { mutableStateOf(false) }
     var recheck by remember { mutableStateOf(0) }
     LaunchedEffect(faces, recheck) {
+        checking = true
         val result = vm.checkAnchorCandidates(personId, faces.map { it.id }.toSet())
-        if (result == null) {
-            // Could not compare: keep every face visible and mark all as needing attention.
-            checks = faces.map { FaceIndex.AnchorCheck(it.id, Float.NaN, null, null, Float.NaN, true) }
-        } else checks = result
-        excluded = checks!!.filter { it.warn }.map { it.faceId }.toSet()
+        // Could not compare: keep every face visible and mark all as needing attention.
+        val current = result ?: faces.map { FaceIndex.AnchorCheck(it.id, Float.NaN, null, null, Float.NaN, true) }
+        val next = selection.recheck(faces.map { it.id }.toSet(), checks, current)
+        selection = next
+        checks = current
+        checking = false
+        if (recheck > 0 || next.notice != null) AppLogger.i("People", "FACE_ANCHOR_RECHECK: person $personId: ${next.excluded.size} of ${faces.size} faces excluded after recheck; previously excluded faces kept excluded; changed=${next.notice != null}")
     }
+    val excluded = selection.excluded
     val byId = (checks ?: emptyList()).associateBy { it.faceId }
     val warned = (checks ?: emptyList()).filter { it.warn }
     val finalIds = faces.map { it.id }.filter { it !in excluded }.toSet()
@@ -337,8 +342,9 @@ fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, 
                     Text("$label 의 확인된 기준 얼굴이 없어 비교할 수 없어요. 먼저 시기별로 확실한 얼굴을 '본인 맞음'으로 저장하세요." +
                         if ((checks ?: emptyList()).any { it.otherPersonId != null }) " 지금은 다른 인물의 확인된 기준 얼굴과만 비교했어요." else " 다른 인물에도 비교할 확인된 기준 얼굴이 없어요.",
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = { byYear = true }) { Text("연도별로 기준 얼굴 저장하기") }
                 }
+                if (allowYearScreen) OutlinedButton(onClick = { byYear = true }) { Text("연도별로 기준 얼굴 저장하기") }
+                selection.notice?.let { Text("⚠ $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
                 if (warned.isNotEmpty()) {
                     Text("⚠ 고른 얼굴 중 ${warned.size}개는 $label 보다 다른 인물을 더 닮았어요. 다른 아이를 기준 얼굴로 저장하면 그 아이를 찾기 어려워져요. 이 얼굴은 눌러서 포함해야 저장돼요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -349,7 +355,7 @@ fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, 
                         val ch = byId[f.id]
                         val on = f.id !in excluded
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.combinedClickable(onClick = { excluded = if (on) excluded + f.id else excluded - f.id }).alpha(if (on) 1f else 0.35f)) {
+                            Box(Modifier.combinedClickable(onClick = { selection = selection.toggle(f.id) }).alpha(if (on) 1f else 0.35f)) {
                                 FaceThumb(f.id, vm, 104.dp, f)
                             }
                             if (ch?.warn == true) {
@@ -362,7 +368,7 @@ fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, 
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onBack) { Text("다시 고르기") }
-                    Button(enabled = checks != null && finalIds.isNotEmpty(), onClick = {
+                    Button(enabled = !checking && checks != null && finalIds.isNotEmpty(), onClick = {
                         AppLogger.i("People", "FACE_ANCHOR_SAVE_CONFIRM: ${finalIds.size} of ${faces.size} selected faces confirmed as anchors; ${warned.size} warned, ${warned.count { it.faceId in finalIds }} warned faces explicitly included")
                         onConfirm(finalIds)
                     }) { Text("$label 맞아요 (${finalIds.size}개 기준 저장)") }
@@ -381,13 +387,14 @@ fun AnchorByYearScreen(personId: Long, label: String, vm: PeopleViewModel, onClo
     var picked by remember { mutableStateOf(emptySet<Long>()) }
     var saving by remember { mutableStateOf(false) }
     var zoom by remember { mutableStateOf<FaceEntity?>(null) }
+    var confirming by remember { mutableStateOf<List<FaceEntity>?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(personId) { groups = vm.anchorFacesByYear(personId) }
     Dialog(onDismissRequest = { if (!saving) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Text("$label: 연도별로 기준 얼굴 저장", style = MaterialTheme.typography.titleMedium)
-                Text("연도마다 $label 가 확실한 사진을 하나씩 고르세요. 다른 아이일 수 있으면 고르지 마세요. 길게 누르면 크게 봐요.", style = MaterialTheme.typography.bodySmall)
+                Text("연도마다 $label 가 확실한 사진을 하나씩 고르세요. 다른 아이일 수 있으면 고르지 마세요. 길게 누르면 크게 봐요. \"이전 확인\"은 예전에 확인했지만 지금은 기준으로 쓰지 않는 얼굴이에요.", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(8.dp))
                 val g = groups
                 if (g == null) Text("불러오는 중…", Modifier.weight(1f))
@@ -404,6 +411,7 @@ fun AnchorByYearScreen(personId: Long, label: String, vm: PeopleViewModel, onClo
                                             onLongClick = { zoom = f }
                                         )) {
                                             FaceThumb(f.id, vm, 76.dp, f)
+                                            if (f.confirmed == 1) Text("이전 확인", Modifier.align(Alignment.TopCenter).background(MaterialTheme.colorScheme.secondaryContainer), color = MaterialTheme.colorScheme.onSecondaryContainer, style = MaterialTheme.typography.labelSmall)
                                             if (on) Text("본인 맞음", Modifier.align(Alignment.BottomCenter).background(MaterialTheme.colorScheme.primaryContainer), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
@@ -417,17 +425,28 @@ fun AnchorByYearScreen(personId: Long, label: String, vm: PeopleViewModel, onClo
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(enabled = !saving, onClick = onClose) { Text("돌아가기") }
                     Button(enabled = !saving && picked.isNotEmpty(), onClick = {
-                        saving = true
-                        scope.launch {
-                            val n = vm.saveAnchorBatch(personId, picked)
-                            AppLogger.i("People", "FACE_ANCHOR_BY_YEAR_SAVED: person $personId: $n of ${picked.size} faces across years saved as anchors by the user")
-                            saving = false
-                            onClose()
-                        }
+                        confirming = (groups ?: emptyList()).flatMap { it.second }.filter { it.id in picked }
                     }) { Text("고른 ${picked.size}개 본인 맞음으로 저장") }
                 }
             }
         }
     }
     zoom?.let { f -> FaceZoomDialog(f, vm, sourceLabel = null, onConfirmSource = null, onDismiss = { zoom = null }) }
+    confirming?.let { chosen ->
+        AnchorConfirmScreen(
+            personId = personId, label = label, faces = chosen, vm = vm,
+            onBack = { if (!saving) confirming = null },
+            allowYearScreen = false,
+            onConfirm = { finalIds ->
+                saving = true
+                confirming = null
+                scope.launch {
+                    val n = vm.saveAnchorBatch(personId, finalIds)
+                    AppLogger.i("People", "FACE_ANCHOR_BY_YEAR_SAVED: person $personId: $n of ${picked.size} faces across years saved as anchors by the user after confirmation screen")
+                    saving = false
+                    onClose()
+                }
+            }
+        )
+    }
 }

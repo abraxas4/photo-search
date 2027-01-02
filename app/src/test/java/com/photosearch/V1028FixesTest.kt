@@ -236,7 +236,9 @@ class V1028FixesTest {
         val plan = fi.planSplitCleanup(dong, n)!!
         assertTrue(plan.similarUnnamed.toString(), same in plan.similarUnnamed)
         assertFalse(plan.similarUnnamed.toString(), mixed in plan.similarUnnamed)
-        assertTrue(log.readText().contains("FACE_SPLIT_SIMILAR_UNNAMED_SKIP: fragment $mixed".replace("$mixed", mixed.toString())))
+        val skipLogs = log.readText().lines().filter { it.contains("FACE_SPLIT_SIMILAR_UNNAMED_SKIP:") }
+        assertEquals(1, skipLogs.size)
+        assertTrue(skipLogs.single(), skipLogs.single().contains("[$mixed]".replace("$mixed", mixed.toString())))
         val ui = src("ui/FaceSplitUi.kt")
         assertTrue(ui.contains("plan.similarUnnamed.take(hintMax).joinToString"))
         assertTrue(ui.contains(" 외 "))

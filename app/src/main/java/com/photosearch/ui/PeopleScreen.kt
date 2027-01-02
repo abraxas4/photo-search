@@ -124,6 +124,8 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun checkAnchorCandidates(personId: Long, ids: Set<Long>) = withContext(Dispatchers.Default) { try { faces.checkAnchorCandidates(personId, ids) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "anchor check failed", e); null } }
     suspend fun anchorFacesByYear(personId: Long) = withContext(Dispatchers.IO) { try { faces.anchorFacesByYear(personId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "anchor faces by year failed", e); emptyList() } }
     suspend fun saveAnchorBatch(personId: Long, ids: Set<Long>) = withContext(Dispatchers.IO) { try { faces.saveAnchorBatch(personId, ids) } catch (e: Exception) { AppLogger.e("People", "save anchors failed", e); 0 } }
+    suspend fun anchorSaveHistory(personId: Long) = withContext(Dispatchers.IO) { try { faces.anchorSaveHistory(personId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "anchor history failed", e); emptyList() } }
+    suspend fun undoAnchorBatch(personId: Long, batchId: Long) = withContext(Dispatchers.IO) { try { faces.undoAnchorBatch(personId, batchId) } catch (e: Exception) { AppLogger.e("People", "undo anchor batch failed", e); 0 } }
     suspend fun lastAnchorBatch(personId: Long) = withContext(Dispatchers.IO) { try { faces.lastAnchorBatch(personId) } catch (e: Exception) { AppLogger.e("People", "last anchors failed", e); emptyList() } }
     suspend fun undoLastAnchorBatch(personId: Long) = withContext(Dispatchers.IO) { try { faces.undoLastAnchorBatch(personId) } catch (e: Exception) { AppLogger.e("People", "undo anchors failed", e); 0 } }
     suspend fun releaseAnchor(faceId: Long) = withContext(Dispatchers.IO) { try { faces.releaseAnchor(faceId) } catch (e: Exception) { AppLogger.e("People", "release anchor failed", e); false } }
@@ -771,7 +773,10 @@ fun PersonDetailScreen(
     var askName by remember(person.id) { mutableStateOf(person.name == null && !person.isUnsorted) }
     var pickMerge by remember { mutableStateOf(false) }
     var faceAction by remember { mutableStateOf<FaceEntity?>(null) }
-    var undoAnchors by remember { mutableStateOf<List<Long>?>(null) }
+    var undoAnchors by remember { mutableStateOf<FaceIndex.AnchorBatchInfo?>(null) }
+    var showAnchorHistory by remember { mutableStateOf(false) }
+    var showAnchorByYear by remember(person.id) { mutableStateOf(false) }
+    var anchorHistoryRefresh by remember { mutableStateOf(0) }
     var fragmentMerge by remember { mutableStateOf<FaceIndex.MergePreviewPlan?>(null) }
 
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = {
@@ -810,8 +815,11 @@ fun PersonDetailScreen(
                     }
                 }
                 Text("잘못 들어간 얼굴은 눌러서 옮기거나 빼세요. '본인 맞음'으로 확인한 얼굴은 재분류 기준으로 쓰여요.", style = MaterialTheme.typography.bodySmall)
-                val undoIds by produceState(initialValue = emptyList<Long>(), person.id, faces) { value = vm.lastAnchorBatch(person.id) }
-                if (!person.isUnsorted && undoIds.isNotEmpty()) TextButton(onClick = { undoAnchors = undoIds }) { Text("최근 기준 저장 취소 (${undoIds.size}개)") }
+                val undoHistory by produceState(initialValue = emptyList<FaceIndex.AnchorBatchInfo>(), person.id, faces, anchorHistoryRefresh) { value = vm.anchorSaveHistory(person.id) }
+                if (!person.isUnsorted) Column {
+                    TextButton(onClick = { showAnchorByYear = true }) { Text("연도별로 기준 얼굴 저장") }
+                    if (undoHistory.isNotEmpty()) TextButton(onClick = { showAnchorHistory = true }) { Text("최근 기준 저장 취소 (기록 ${undoHistory.size}회)") }
+                }
             }
             LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), state = faceGrid, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(faces, key = { it.id }) { f ->
@@ -1109,10 +1117,38 @@ fun PersonDetailScreen(
         })
     }
 
-    undoAnchors?.let { ids ->
+    if (showAnchorByYear) {
+        AnchorByYearScreen(person.id, PeoplePicker.label(person), vm, onClose = { showAnchorByYear = false; anchorHistoryRefresh++ })
+    }
+    if (showAnchorHistory) {
+        val history by produceState(initialValue = emptyList<FaceIndex.AnchorBatchInfo>(), person.id, anchorHistoryRefresh) { value = vm.anchorSaveHistory(person.id) }
+        AlertDialog(
+            onDismissRequest = { showAnchorHistory = false },
+            title = { Text("최근 기준 저장 기록") },
+            text = {
+                Column {
+                    Text("취소할 저장을 고르세요. 최근 저장이 위에 있어요.")
+                    LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(history, key = { it.id }) { h ->
+                            Column(Modifier.fillMaxWidth().clickable { showAnchorHistory = false; undoAnchors = h }.padding(vertical = 4.dp)) {
+                                val whenText = if (h.savedAt > 0L) java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.KOREA).format(java.util.Date(h.savedAt)) else "이전 저장"
+                                Text("$whenText · ${h.faceIds.size}개 취소 가능", style = MaterialTheme.typography.bodyMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    for (id in h.faceIds.take(5)) FaceThumb(id, vm, 44.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAnchorHistory = false }) { Text("닫기") } }
+        )
+    }
+    undoAnchors?.let { batch ->
+        val ids = batch.faceIds
         AlertDialog(
             onDismissRequest = { undoAnchors = null },
-            title = { Text("최근 기준 저장을 취소할까요?") },
+            title = { Text("이 기준 저장을 취소할까요?") },
             text = {
                 Column {
                     Text("아래 얼굴을 저장하기 전 상태로 되돌려요. 얼굴은 ${PeoplePicker.label(person)}에 그대로 남고, '아님'으로 기억하지 않아요.")
@@ -1123,7 +1159,11 @@ fun PersonDetailScreen(
             },
             confirmButton = { TextButton(onClick = {
                 undoAnchors = null
-                scope.launch { val n = vm.undoLastAnchorBatch(person.id); notify("${n}개 얼굴을 기준 저장 전 상태로 되돌렸어요") }
+                scope.launch {
+                    val n = vm.undoAnchorBatch(person.id, batch.id)
+                    anchorHistoryRefresh++
+                    notify("${n}개 얼굴을 기준 저장 전 상태로 되돌렸어요")
+                }
             }) { Text("기준 저장 취소") } },
             dismissButton = { TextButton(onClick = { undoAnchors = null }) { Text("닫기") } }
         )
