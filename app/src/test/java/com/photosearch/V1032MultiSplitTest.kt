@@ -67,7 +67,14 @@ class V1032MultiSplitTest {
         assertEquals(0.60f, Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM)
         assertEquals(10, Limits.FACE_MULTI_SPLIT_UNDO_HISTORY)
         val src = java.io.File("src/main/java/com/photosearch/utils/Limits.kt").readText()
-        assertTrue(src.contains("NEEDS APPROVAL — proposed 2027-01-02"))
+        assertTrue(src.contains("approved by user 2027-01-02 23:58 KST"))
+        assertFalse(src.contains("NEEDS APPROVAL"))
+        for (name in listOf("FACE_MULTI_SPLIT_CLUSTER_SIM", "FACE_SPLIT_MARGIN", "FACE_SPLIT_PRECHECK_MARGIN", "FACE_SPLIT_PRECHECK_MIN_CLUSTER", "FACE_SPLIT_PRECHECK_NEARBY_YEARS", "FACE_SPLIT_PRECHECK_MIN_NEARBY_ANCHORS", "FACE_MULTI_SPLIT_SOURCE_WARN_SIM", "FACE_MULTI_SPLIT_UNDO_HISTORY", "FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS")) {
+            val before = src.substringBefore("const val " + name + " ")
+            val comment = before.substring(before.lastIndexOf("/**"))
+            assertTrue(name + comment, comment.contains("approved by user 2027-01-02 23:58 KST"))
+        }
+        assertTrue(Limits.FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS)
         val ui = java.io.File("src/main/java/com/photosearch/ui/FaceSplitUi.kt").readText()
         assertTrue(ui.contains("아닌 얼굴을 모두 고르세요 (여러 아이가 섞여도 괜찮아요)"))
         assertFalse(ui.contains("다른 아이 한 명의 얼굴을 모두 고르세요"))

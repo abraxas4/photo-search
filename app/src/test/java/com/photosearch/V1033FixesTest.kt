@@ -205,7 +205,8 @@ class V1033FixesTest {
         assertTrue(people.contains("n == -5"))
         val limits = java.io.File("src/main/java/com/photosearch/utils/Limits.kt").readText()
         assertTrue(limits.contains("FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS"))
-        assertTrue(limits.contains("NEEDS APPROVAL — proposed 2027-01-02"))
+        assertTrue(limits.contains("approved by user 2027-01-02 23:58 KST"))
+        assertFalse(limits.contains("NEEDS APPROVAL"))
         assertTrue(Limits.FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS)
     }
 

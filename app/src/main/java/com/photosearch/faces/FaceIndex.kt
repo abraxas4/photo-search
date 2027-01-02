@@ -2232,7 +2232,7 @@ class FaceIndex private constructor(private val context: Context) {
         if (ids.size > keep) {
             val old = ids.drop(keep)
             for (o in old) s.execSQL("DELETE FROM multi_split_ops WHERE id = ?", arrayOf<Any>(o))
-            AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_TRIMMED: person $sourceId: ${old.size} oldest undo records removed; keeping $keep (FACE_MULTI_SPLIT_UNDO_HISTORY, NEEDS APPROVAL)")
+            AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_TRIMMED: person $sourceId: ${old.size} oldest undo records removed; keeping $keep (FACE_MULTI_SPLIT_UNDO_HISTORY, approved by user 2027-01-02 23:58 KST)")
         }
         return id
     }
@@ -2425,7 +2425,7 @@ class FaceIndex private constructor(private val context: Context) {
         val anchors = anchorSets()
         val srcAnchors = anchors.byPerson[sourceId] ?: emptyList()
         if (Limits.FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS && srcAnchors.isEmpty()) {
-            AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; nothing moved; save anchors first (FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS, NEEDS APPROVAL)")
+            AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; nothing moved; save anchors first (FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS, approved by user 2027-01-02 23:58 KST)")
             failure?.report(MultiMoveFailure.NO_ANCHORS)
             return@withEditLock null
         }
@@ -2550,7 +2550,7 @@ class FaceIndex private constructor(private val context: Context) {
         val anchors = anchorSets()
         val srcAnchors = anchors.byPerson[sourceId] ?: emptyList()
         if (Limits.FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS && srcAnchors.isEmpty()) {
-            AppLogger.w("FaceIndex", "FACE_SIMILAR_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; no candidates suggested (FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS, NEEDS APPROVAL)")
+            AppLogger.w("FaceIndex", "FACE_SIMILAR_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; no candidates suggested (FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS, approved by user 2027-01-02 23:58 KST)")
             return SimilarSplitPlan(sourceId, moveOpId, emptyList(), emptyList(), true, reindexRevision)
         }
         val anchorYears = sourceAnchorYears(sourceId, anchors)
