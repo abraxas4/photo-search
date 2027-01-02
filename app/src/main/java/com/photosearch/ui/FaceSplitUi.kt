@@ -25,6 +25,7 @@ import com.photosearch.data.PersonSummary
 import com.photosearch.faces.FaceIndex
 import com.photosearch.utils.AppLogger
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 
 fun mb(bytes: Long): String = String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
 
@@ -51,6 +52,7 @@ fun FaceSelectScreen(
     var multiDetached by remember { mutableStateOf(emptySet<Long>()) }
     var multiExcluded by remember { mutableStateOf<Set<Long>?>(null) }
     var multiExplicit by remember { mutableStateOf(emptySet<Long>()) }
+    var multiReselected by remember { mutableStateOf(emptySet<Long>()) }
     var confirmAnchors by remember { mutableStateOf<Set<Long>?>(null) }
     val selectScope = rememberCoroutineScope()
     var selectionNotice by remember(person.id) { mutableStateOf<String?>(null) }
@@ -79,7 +81,17 @@ fun FaceSelectScreen(
                         val on = f.id in selected
                         Box(
                             Modifier.combinedClickable(
-                                onClick = { selected = if (on) selected - f.id else selected + f.id },
+                                onClick = {
+                                    if (on) selected = selected - f.id
+                                    else {
+                                        selected = selected + f.id
+                                        val prev = multiExcluded
+                                        if (prev != null && f.id in prev) {
+                                            multiReselected = multiReselected + f.id
+                                            AppLogger.i("People", "FACE_MULTI_SPLIT_RESELECTED: face ${f.id} was excluded on the confirmation screen and reselected; it will be included on the confirmation screen")
+                                        }
+                                    }
+                                },
                                 onLongClick = { zoom = f }
                             ).alpha(if (on) 1f else 0.75f)
                         ) {
@@ -116,10 +128,12 @@ fun FaceSelectScreen(
             initialDetached = multiDetached,
             initialExcluded = multiExcluded,
             initialExplicit = multiExplicit,
+            reselected = multiReselected,
             onBack = { excluded, detached, explicit ->
                 multiDetached = detached
                 multiExplicit = explicit
                 multiExcluded = excluded
+                multiReselected = emptySet()
                 backToSelection(excluded, "multi-split")
                 multi = null
             },
@@ -584,6 +598,13 @@ fun subjectParticle(name: String): String {
     return "가"
 }
 
+/** Initial confirmation state. Faces the user reselected on the selection screen are included, including warned ones, because the user explicitly selected them again. */
+fun FaceIndex.MultiSplitPlan.initialExclusions(previousExcluded: Set<Long>?, previousExplicit: Set<Long>, reselected: Set<Long>): Pair<Set<Long>, Set<Long>> {
+    val re = reselected.intersect(selected.toSet())
+    val base = if (previousExcluded == null) defaultExcluded else previousExcluded + (defaultExcluded - previousExplicit)
+    return (base - re) to (previousExplicit + re.intersect(defaultExcluded))
+}
+
 @OptIn(ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun MultiSplitConfirmScreen(
@@ -594,6 +615,7 @@ fun MultiSplitConfirmScreen(
     initialDetached: Set<Long> = emptySet(),
     initialExcluded: Set<Long>? = null,
     initialExplicit: Set<Long> = emptySet(),
+    reselected: Set<Long> = emptySet(),
     onBack: (excluded: Set<Long>, detached: Set<Long>, explicit: Set<Long>) -> Unit,
     onApplied: (FaceIndex.MultiSplitResult) -> Unit
 ) {
@@ -604,19 +626,33 @@ fun MultiSplitConfirmScreen(
     var youngConfirmed by remember(sourcePersonId, faceIds) { mutableStateOf(emptySet<Long>()) }
     var busy by remember { mutableStateOf(false) }
     var planning by remember { mutableStateOf(true) }
-    var failed by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<FaceIndex.MultiMoveFailure?>(null) }
     var progress by remember { mutableStateOf(0f) }
     var zoom by remember { mutableStateOf<FaceEntity?>(null) }
     var planJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
+    var initialPlanDone by remember(sourcePersonId, faceIds) { mutableStateOf(false) }
     LaunchedEffect(sourcePersonId, faceIds, detached) {
+        if (initialPlanDone) {
+            // The groups were already split in memory when the user tapped "떼기". Refine only the hints afterwards.
+            kotlinx.coroutines.delay(150)
+            val next = vm.detachMultiSplit(sourcePersonId, faceIds, detached)
+            ensureActive()
+            if (next != null) plan = next
+            else AppLogger.w("People", "FACE_MULTI_SPLIT_DETACH_REFRESH_FAILED: source $sourcePersonId: keeping the shown groups")
+            return@LaunchedEffect
+        }
         planning = true
         progress = 0f
         val next = vm.planMultiSplit(sourcePersonId, faceIds, detached) { progress = it }
         plan = next
-        if (next == null) failed = true
-        else if (excluded == null) excluded = next.defaultExcluded
-        else excluded = excluded!! + (next.defaultExcluded - explicit)
+        if (next == null) failure = FaceIndex.MultiMoveFailure.GROUPING
+        else {
+            val initial = next.initialExclusions(excluded, explicit, reselected)
+            excluded = initial.first
+            explicit = initial.second
+            initialPlanDone = true
+        }
         planning = false
     }
     val p = plan
@@ -638,7 +674,7 @@ fun MultiSplitConfirmScreen(
                         }) { Text("취소") }
                     }
                 }
-                if (failed) Text("얼굴을 묶지 못했어요. 로그를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
+                failure?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
                 if (p != null && p.noSourceAnchors) {
                     Text("⚠ ${sourceLabel}의 '본인 맞음' 기준 얼굴이 없어서 옮길 수 없어요. 먼저 시기별로 ${sourceLabel}의 확실한 얼굴을 기준 얼굴로 저장한 뒤 다시 해 주세요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -659,7 +695,13 @@ fun MultiSplitConfirmScreen(
                                     if (nowExcluded && id in p.defaultExcluded) explicit = explicit + id
                                     if (!nowExcluded) explicit = explicit - id
                                 },
-                                onDetach = { id -> if (!planning) detached = detached + id },
+                                    onDetach = { id ->
+                                val shown = plan
+                                if (!planning && !busy && shown != null) {
+                                    plan = vm.detachPreview(shown, id)
+                                    detached = detached + id
+                                }
+                            },
                                 onZoom = { id -> zoom = FaceEntity(id = id, photoUri = "", boxLeft = 0f, boxTop = 0f, boxRight = 0f, boxBottom = 0f, embedding = ByteArray(0), personId = 0, createdAt = 0) },
                                 onYoungConfirm = { ids -> youngConfirmed = if (ids.any { it in youngConfirmed }) youngConfirmed - ids else youngConfirmed + ids }
                             )
@@ -707,11 +749,16 @@ fun MultiSplitConfirmScreen(
                     Button(enabled = canMove, onClick = {
                         val cur = p ?: return@Button
                         busy = true
+                        failure = null
                         scope.launch {
                             val groups = cur.groups.map { it.faceIds } + listOf(cur.unsorted)
-                            val r = vm.applyMultiSplit(sourcePersonId, groups, included, explicit.intersect(included), youngConfirmed)
+                            val report = FaceIndex.MultiMoveFailureReport()
+                            val r = vm.applyMultiSplit(sourcePersonId, groups, included, explicit.intersect(included), youngConfirmed, report)
                             busy = false
-                            if (r == null) failed = true else onApplied(r)
+                            if (r == null) {
+                                failure = report.value
+                                AppLogger.w("People", "FACE_MULTI_SPLIT_MOVE_FAILED: source $sourcePersonId: ${report.value.name}")
+                            } else onApplied(r)
                         }
                     }) { Text(if (planning) "묶는 중…" else "고른 얼굴을 닮은 얼굴끼리 나눠 옮기기 (${included.size}개)") }
                 }

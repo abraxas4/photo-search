@@ -107,7 +107,15 @@ class V1033FixesTest {
         val g3 = MultiSplitMath.cluster(b)
         val ms3 = (System.nanoTime() - t2) / 1_000_000
         println("PERF cluster 1000 faces: ${ms1} ms, groups=${g1.size}; 3000 faces: ${ms3} ms, groups=${g3.size}")
-        java.io.File("/workspace/v1033work/perf.txt").writeText("1000=${ms1}ms groups=${g1.size}\n3000=${ms3}ms groups=${g3.size}\n")
+        val dir = java.nio.file.Files.createTempDirectory("v1033-perf").toFile()
+        try {
+            val out = java.io.File(dir, "perf.txt")
+            val text = "1000=${ms1}ms groups=${g1.size}\n3000=${ms3}ms groups=${g3.size}\n"
+            out.writeText(text)
+            assertEquals(text, out.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
         assertTrue(g1.isNotEmpty())
         assertTrue(g3.isNotEmpty())
         assertTrue("1000 faces took ${ms1} ms", ms1 < 15000)

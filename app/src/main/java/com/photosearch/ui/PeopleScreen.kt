@@ -142,7 +142,9 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun confirmAnchors(ids: Set<Long>) = withContext(Dispatchers.IO) { try { faces.confirmFacesAsAnchors(ids) } catch (e: Exception) { AppLogger.e("People", "confirm anchors failed", e); 0 } }
     suspend fun backupFolderBytes() = faces.backupFolderBytes()
     suspend fun planMultiSplit(sourceId: Long, ids: Set<Long>, detached: Set<Long>, onProgress: ((Float) -> Unit)? = null) = withContext(Dispatchers.Default) { try { faces.planMultiSplit(sourceId, ids, detached, onProgress) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split plan failed", e); null } }
-    suspend fun applyMultiSplit(sourceId: Long, groups: List<List<Long>>, included: Set<Long>, explicit: Set<Long>, youngConfirmed: Set<Long> = emptySet()) = withContext(Dispatchers.IO) { try { faces.applyMultiSplit(sourceId, groups, included, explicit, youngConfirmed) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split apply failed", e); null } }
+    fun detachPreview(plan: FaceIndex.MultiSplitPlan, faceId: Long) = faces.detachPreview(plan, faceId)
+    suspend fun detachMultiSplit(sourceId: Long, ids: Set<Long>, detached: Set<Long>) = withContext(Dispatchers.Default) { try { faces.detachMultiSplit(sourceId, ids, detached) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split detach failed", e); null } }
+    suspend fun applyMultiSplit(sourceId: Long, groups: List<List<Long>>, included: Set<Long>, explicit: Set<Long>, youngConfirmed: Set<Long> = emptySet(), failure: FaceIndex.MultiMoveFailureReport? = null) = withContext(Dispatchers.IO) { try { faces.applyMultiSplit(sourceId, groups, included, explicit, youngConfirmed, failure) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split apply failed", e); null } }
     suspend fun planSimilarSplit(sourceId: Long, moveOpId: Long) = withContext(Dispatchers.Default) { try { faces.planSimilarSplit(sourceId, moveOpId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split plan failed", e); null } }
     suspend fun applySimilarSplit(plan: FaceIndex.SimilarSplitPlan, checked: Set<Long>, shown: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applySimilarSplit(plan, checked, shown) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split apply failed", e); -5 } }
     suspend fun multiSplitUndoHistory(sourceId: Long) = withContext(Dispatchers.IO) { try { faces.multiSplitUndoHistory(sourceId) } catch (e: Exception) { AppLogger.e("People", "multi split history failed", e); emptyList() } }
@@ -1188,9 +1190,10 @@ fun PersonDetailScreen(
             text = {
                 Column {
                     Text("가장 최근 작업부터 취소할 수 있어요. 취소하면 옮긴 얼굴이 돌아오고, 그때 기억한 '아님'도 지워져요.", style = MaterialTheme.typography.bodySmall)
-                    history.forEachIndexed { i, h ->
+                    val firstUndoable = history.firstOrNull { !it.nothingToUndo }?.opId
+                    history.forEach { h ->
                         val label = if (h.kind == "similar") "비슷한 얼굴 옮기기" else "고른 얼굴 나누기"
-                        TextButton(enabled = i == 0, onClick = {
+                        TextButton(enabled = h.opId == firstUndoable, onClick = {
                             showMultiUndo = false
                             scope.launch {
                                 val n = vm.undoMultiSplit(person.id, h.opId)
@@ -1202,7 +1205,16 @@ fun PersonDetailScreen(
                                     else -> "되돌리지 못했어요. 로그를 확인해 주세요"
                                 })
                             }
-                        }) { Text("$label · 얼굴 ${h.faces}개" + if (i == 0) "" else " (최근 작업 먼저)") }
+                        }) {
+                            Text("$label · 얼굴 ${h.faces}개" + when {
+                                h.nothingToUndo -> " · 되돌릴 얼굴이 없어 건너뜀"
+                                h.opId == firstUndoable -> {
+                                    val skipped = history.takeWhile { it.opId != h.opId }.count { it.nothingToUndo }
+                                    if (skipped > 0) " · 최근 작업 $skipped 개는 되돌릴 얼굴이 없어 건너뜀" else ""
+                                }
+                                else -> " (최근 작업 먼저)"
+                            })
+                        }
                     }
                 }
             },

@@ -2133,7 +2133,21 @@ class FaceIndex private constructor(private val context: Context) {
         val prechecked: Set<Long> get() = candidates.filter { it.precheck }.map { it.faceId }.toSet()
     }
 
-    data class MultiUndoInfo(val opId: Long, val kind: String, val createdAt: Long, val faces: Int)
+    data class MultiUndoInfo(val opId: Long, val kind: String, val createdAt: Long, val faces: Int, val restorable: Int = faces) {
+        val nothingToUndo: Boolean get() = restorable == 0
+    }
+
+    enum class MultiMoveFailure(val message: String) {
+        GROUPING("얼굴을 묶지 못했어요. 로그를 확인해 주세요."),
+        BACKUP("백업에 실패해서 얼굴을 옮기지 않았어요. 저장 공간을 확인한 뒤 다시 시도해 주세요."),
+        MOVE("얼굴을 옮기지 못했어요. 얼굴 상태가 바뀌었거나 오류가 생겼을 수 있어요. 다시 확인해 주세요."),
+        NO_ANCHORS("기준 얼굴이 없어서 얼굴을 옮기지 않았어요. 먼저 기준 얼굴을 저장해 주세요.")
+    }
+
+    class MultiMoveFailureReport {
+        @Volatile var value: MultiMoveFailure = MultiMoveFailure.MOVE
+        fun report(f: MultiMoveFailure) { value = f }
+    }
 
     private class MultiFaceRec(
         val faceId: Long, val photoUri: String, val prevPerson: Long, val prevConfirmed: Int, val prevOrphaned: Int,
@@ -2206,7 +2220,13 @@ class FaceIndex private constructor(private val context: Context) {
         s.query("SELECT last_insert_rowid()").use { c -> if (c.moveToFirst()) id = c.getLong(0) }
         val keep = Limits.FACE_MULTI_SPLIT_UNDO_HISTORY
         val ids = ArrayList<Long>()
-        s.query("SELECT id FROM multi_split_ops WHERE sourceId = ? ORDER BY id DESC", arrayOf(sourceId.toString())).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
+        var finished = 0
+        s.query("SELECT COUNT(*) FROM multi_split_ops WHERE sourceId = ? AND undone != 0", arrayOf(sourceId.toString())).use { c -> if (c.moveToFirst()) finished = c.getInt(0) }
+        if (finished > 0) {
+            s.execSQL("DELETE FROM multi_split_ops WHERE sourceId = ? AND undone != 0", arrayOf<Any>(sourceId))
+            AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_FINISHED_REMOVED: person $sourceId: $finished already undone or skipped records removed; they do not count toward the undo history of $keep")
+        }
+        s.query("SELECT id FROM multi_split_ops WHERE sourceId = ? AND undone = 0 ORDER BY id DESC", arrayOf(sourceId.toString())).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
         if (ids.size > keep) {
             val old = ids.drop(keep)
             for (o in old) s.execSQL("DELETE FROM multi_split_ops WHERE id = ?", arrayOf<Any>(o))
@@ -2243,8 +2263,74 @@ class FaceIndex private constructor(private val context: Context) {
     private fun personLabel(p: PersonEntity) = p.name?.takeIf { it.isNotBlank() } ?: "이름 없음 ${p.id}"
 
     /** Groups the selected faces and marks faces that may be the source person. Nothing is changed. */
-    private class ClusterCache(val key: String, val groups: List<List<Long>>, val blocks: Int)
-    private var clusterCache: ClusterCache? = null
+    private class PlanCache(
+        val sourceId: Long,
+        val faceIds: Set<Long>,
+        val raw: List<List<Long>>,
+        val orphanSingles: List<Long>,
+        val base: MultiSplitPlan,
+        val young: Map<Long, Boolean>,
+        val persons: List<Pair<Long, String>>,
+        val scores: Map<Long, FloatArray>,
+        val groups: HashMap<List<Long>, MultiGroup>
+    )
+    private var planCache: PlanCache? = null
+
+    private fun buildCachedGroups(c: PlanCache, detached: Set<Long>): Pair<List<MultiGroup>, Int> {
+        val regrouped = ArrayList<List<Long>>()
+        for (g in c.raw) {
+            val stay = g.filter { it !in detached }
+            if (stay.isNotEmpty()) regrouped.add(stay)
+            for (id in g) if (id in detached) regrouped.add(listOf(id))
+        }
+        for (id in c.orphanSingles) regrouped.add(listOf(id))
+        var computed = 0
+        val out = regrouped.sortedBy { it.first() }.map { g ->
+            c.groups[g] ?: run {
+                computed++
+                val similar = ArrayList<Pair<Long, String>>()
+                val members = g.mapNotNull { c.scores[it] }
+                if (members.isNotEmpty()) {
+                    for (pi in c.persons.indices) {
+                        var sum = 0f
+                        for (m in members) sum += m[pi]
+                        val score = sum / members.size
+                        if (score >= Limits.FACE_MULTI_SPLIT_CLUSTER_SIM) similar.add(c.persons[pi])
+                    }
+                }
+                MultiGroup(g, g.size == 1, g.any { c.young[it] == true }, similar).also { c.groups[g] = it }
+            }
+        }
+        return out to computed
+    }
+
+    /** Instant local split of the shown groups. The deferred recalculation refines the hints afterwards. */
+    fun detachPreview(plan: MultiSplitPlan, faceId: Long): MultiSplitPlan {
+        val out = ArrayList<MultiGroup>()
+        for (g in plan.groups) {
+            if (faceId in g.faceIds && g.faceIds.size > 1) {
+                val rest = g.faceIds.filter { it != faceId }
+                out.add(MultiGroup(rest, rest.size == 1, g.warnYoung, g.similarExisting))
+                out.add(MultiGroup(listOf(faceId), true, g.warnYoung, g.similarExisting))
+            } else out.add(g)
+        }
+        return plan.copy(groups = out.sortedBy { it.faceIds.first() })
+    }
+
+    /** Recomputes only groups changed by detaching, reusing the first calculation for everything else. */
+    suspend fun detachMultiSplit(sourceId: Long, faceIds: Set<Long>, detached: Set<Long>): MultiSplitPlan? {
+        val t0 = System.nanoTime()
+        val result = mutex.withLock {
+            val c = planCache
+            if (c == null || c.sourceId != sourceId || c.faceIds != faceIds) null
+            else {
+                val (groups, computed) = buildCachedGroups(c, detached)
+                AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_DETACH: person $sourceId: detached=${detached.size}, groups=${groups.size}, recomputedGroups=$computed, reusedGroups=${groups.size - computed}, ms=${(System.nanoTime() - t0) / 1_000_000}")
+                c.base.copy(groups = groups)
+            }
+        }
+        return result ?: planMultiSplit(sourceId, faceIds, detached)
+    }
 
     suspend fun planMultiSplit(
         sourceId: Long,
@@ -2269,60 +2355,44 @@ class FaceIndex private constructor(private val context: Context) {
         val clusterable = faces.filter { it.aligned == 1 && it.orphaned == 0 }
         val orphanSingles = faces.filter { it.aligned == 1 && it.orphaned == 1 }.map { it.id }
         var blocks = 0
-        val key = "$sourceId:$reindexRevision:" + clusterable.joinToString(",") { it.id.toString() }
-        val cached = clusterCache
-        val raw: List<List<Long>>
-        if (cached != null && cached.key == key) {
-            raw = cached.groups
-            blocks = cached.blocks
-            onProgress?.invoke(1f)
-            AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_CLUSTER_REUSED: person $sourceId: ${clusterable.size} faces; detach does not regroup (detached=${detached.size})")
-        } else {
-            var blockCount = 0
-            val cancelCtx = kotlinx.coroutines.currentCoroutineContext()
-            raw = MultiSplitMath.cluster(
-                clusterable.map { MultiSplitMath.Item(it.id, it.photoUri, FaceClustering.fromBytes(it.embedding)) },
-                onSamePhotoBlock = { _, _, _ -> blockCount++ },
-                checkCancelled = { cancelCtx.ensureActive() },
-                onProgress = onProgress
-            )
-            blocks = blockCount
-            clusterCache = ClusterCache(key, raw, blocks)
-        }
-        val regrouped = ArrayList<List<Long>>()
-        val singles = ArrayList<Long>()
-        for (g in raw) {
-            val stay = g.filter { it !in detached }
-            val gone = g.filter { it in detached }
-            if (stay.isNotEmpty()) regrouped.add(stay)
-            singles.addAll(gone)
-        }
-        for (id in singles) regrouped.add(listOf(id))
-        for (id in orphanSingles) regrouped.add(listOf(id))
-        val byId = faces.associateBy { it.id }
+        val cancelCtx = kotlinx.coroutines.currentCoroutineContext()
+        val raw = MultiSplitMath.cluster(
+            clusterable.map { MultiSplitMath.Item(it.id, it.photoUri, FaceClustering.fromBytes(it.embedding)) },
+            onSamePhotoBlock = { _, _, _ -> blocks++ },
+            checkCancelled = { cancelCtx.ensureActive() },
+            onProgress = onProgress
+        )
         val cache = HashMap<String, Int?>()
-        val persons = dao.getAllPersons().filter { it.unsorted == 0 && it.id != sourceId }
-        val allFaces = dao.getAllFaces()
-        val groups = ArrayList<MultiGroup>()
-        for (g in regrouped.sortedBy { it.first() }) {
-            val young = g.any { id ->
-                val y = takenYear(byId[id]!!.photoUri, cache)
-                y == null || nearbyCount(y, anchorYears) == 0
-            }
-            val similar = ArrayList<Pair<Long, String>>()
-            val members = g.filter { isEvidence(byId[it]!!) }.map { FaceClustering.fromBytes(byId[it]!!.embedding) }
-            if (members.isNotEmpty()) for (p in persons) {
-                val refs = anchors.byPerson[p.id] ?: allFaces.filter { it.personId == p.id && isEvidence(it) }.map { FaceClustering.fromBytes(it.embedding) }
-                if (refs.isEmpty()) continue
-                val score = members.map { FaceSplitMath.topKMean(it, refs) }.average().toFloat()
-                if (score >= Limits.FACE_MULTI_SPLIT_CLUSTER_SIM) similar.add(p.id to personLabel(p))
-            }
-            groups.add(MultiGroup(g, g.size == 1, young, similar))
+        val young = HashMap<Long, Boolean>()
+        for (f in faces) {
+            val y = takenYear(f.photoUri, cache)
+            young[f.id] = y == null || nearbyCount(y, anchorYears) == 0
         }
+        val persons = dao.getAllPersons().filter { it.unsorted == 0 && it.id != sourceId }
+        val facesByPerson = dao.getAllFaces().groupBy { it.personId }
+        val refs = ArrayList<Pair<Pair<Long, String>, List<FloatArray>>>()
+        for (p in persons) {
+            cancelCtx.ensureActive()
+            val r = anchors.byPerson[p.id] ?: (facesByPerson[p.id] ?: emptyList()).filter { isEvidence(it) }.map { FaceClustering.fromBytes(it.embedding) }
+            if (r.isNotEmpty()) refs.add((p.id to personLabel(p)) to r)
+        }
+        // Per-face scores let detaching recompute only the changed groups, without reading the database again.
+        val scores = HashMap<Long, FloatArray>()
+        for (f in faces) {
+            cancelCtx.ensureActive()
+            if (!isEvidence(f)) continue
+            val e = FaceClustering.fromBytes(f.embedding)
+            scores[f.id] = FloatArray(refs.size) { i -> FaceSplitMath.topKMean(e, refs[i].second) }
+        }
+        val base = MultiSplitPlan(sourceId, faces.map { it.id }, risks, emptyList(), unsorted, Limits.FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS && srcAnchors.isEmpty(), srcAnchors.size)
+        val c = PlanCache(sourceId, faceIds, raw, orphanSingles, base, young, refs.map { it.first }, scores, HashMap())
+        val (groups, _) = buildCachedGroups(c, detached)
+        planCache = c
         val warned = risks.count { it.warn }
-        AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_CLUSTER: person $sourceId: selected=${faces.size}, groups=${groups.count { !it.singleton }}, singletons=${groups.count { it.singleton }}, detached=${singles.size}, unsorted=${unsorted.size}, orphanedSingletons=${orphanSingles.size}, threshold=${Limits.FACE_MULTI_SPLIT_CLUSTER_SIM} average linkage, samePhotoBlocks=$blocks, sourceAnchors=${srcAnchors.size}, warnedSourceLike=$warned (>= ${Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM} or confirmed anchor), youngWarnings=${groups.count { it.warnYoung }}")
+        val singles = raw.sumOf { g -> g.count { it in detached } }
+        AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_CLUSTER: person $sourceId: selected=${faces.size}, groups=${groups.count { !it.singleton }}, singletons=${groups.count { it.singleton }}, detached=$singles, unsorted=${unsorted.size}, orphanedSingletons=${orphanSingles.size}, threshold=${Limits.FACE_MULTI_SPLIT_CLUSTER_SIM} average linkage, samePhotoBlocks=$blocks, sourceAnchors=${srcAnchors.size}, warnedSourceLike=$warned (>= ${Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM} or confirmed anchor), youngWarnings=${groups.count { it.warnYoung }}")
         if (srcAnchors.isEmpty()) AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; moving and candidate suggestions are blocked until anchors are saved")
-        MultiSplitPlan(sourceId, faces.map { it.id }, risks, groups, unsorted, Limits.FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS && srcAnchors.isEmpty(), srcAnchors.size)
+        base.copy(groups = groups)
     }
 
     /**
@@ -2335,14 +2405,17 @@ class FaceIndex private constructor(private val context: Context) {
         groups: List<List<Long>>,
         included: Set<Long>,
         explicitlyIncludedWarned: Set<Long>,
-        youngConfirmed: Set<Long> = emptySet()
+        youngConfirmed: Set<Long> = emptySet(),
+        failure: MultiMoveFailureReport? = null
     ): MultiSplitResult? = withEditLock {
+        failure?.report(MultiMoveFailure.MOVE)
         val source = dao.getPerson(sourceId) ?: return@withEditLock null
         if (source.unsorted == 1 || included.isEmpty()) return@withEditLock null
         val anchors = anchorSets()
         val srcAnchors = anchors.byPerson[sourceId] ?: emptyList()
         if (Limits.FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS && srcAnchors.isEmpty()) {
             AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; nothing moved; save anchors first (FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS, NEEDS APPROVAL)")
+            failure?.report(MultiMoveFailure.NO_ANCHORS)
             return@withEditLock null
         }
         val youngFaceIds = HashSet<Long>()
@@ -2356,7 +2429,11 @@ class FaceIndex private constructor(private val context: Context) {
             }
             if (young) youngFaceIds.addAll(g)
         }
-        if (backupBeforeFaceEdit("face_multi_split") == null) return@withEditLock null
+        if (backupBeforeFaceEdit("face_multi_split") == null) {
+            AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_BACKUP_FAILED: person $sourceId: backup failed; nothing moved")
+            failure?.report(MultiMoveFailure.BACKUP)
+            return@withEditLock null
+        }
         val c = clusters()
         val now = System.currentTimeMillis()
         val recs = ArrayList<MultiFaceRec>()
@@ -2443,6 +2520,7 @@ class FaceIndex private constructor(private val context: Context) {
             return@withEditLock null
         }
         clustering = null
+        planCache = null
         val bytes = java.io.File(context.filesDir, DbBackup.BACKUP_DIR).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
         AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_APPLY: person $sourceId op $opId: moved=${recs.size}, groups=${persons.count { !it.singleton }}, singletons=${persons.count { it.singleton }}, unsorted=$unsortedMoved, learned '아님' +$learned, skipped=$skipped, youngWarningNotLearned=$youngSkippedLearn, confirmed as anchors +0; backup folder $bytes bytes")
         MultiSplitResult(opId, recs.size, persons.count { !it.singleton }, persons.count { it.singleton }, unsortedMoved, learned, skipped, bytes, persons.map { it.personId })
@@ -2457,7 +2535,19 @@ class FaceIndex private constructor(private val context: Context) {
             return SimilarSplitPlan(sourceId, moveOpId, emptyList(), emptyList(), true, reindexRevision)
         }
         val anchorYears = sourceAnchorYears(sourceId, anchors)
-        val created = op.persons.filter { it.created }
+        val currentCreated = op.persons.filter { it.created }
+        val earlier = ArrayList<MultiPersonRec>()
+        val seenCreated = currentCreated.map { it.personId }.toHashSet()
+        for (other in loadMultiOps(sourceId)) {
+            if (other.id == op.id || other.kind != "move") continue
+            for (p in other.persons) {
+                if (!p.created || !seenCreated.add(p.personId)) continue
+                val person = dao.getPerson(p.personId) ?: continue
+                if (person.unsorted == 0 && person.name.isNullOrBlank() && person.id != sourceId) earlier.add(p)
+            }
+        }
+        val created = currentCreated + earlier
+        AppLogger.i("FaceIndex", "FACE_SIMILAR_SPLIT_REFERENCES: person $sourceId op $moveOpId: current split persons=${currentCreated.size}, earlier split unnamed persons=${earlier.size}")
         val destIds = created.map { it.personId }.toHashSet()
         val refs = HashMap<Long, List<FloatArray>>()
         val sizes = HashMap<Long, Int>()
@@ -2598,17 +2688,47 @@ class FaceIndex private constructor(private val context: Context) {
         recs.size
     }
 
+    private val multiReanalysisPaths = setOf("REINDEX_KEPT", "REINDEX_MOVE_DEFERRED", "REINDEX_UNALIGNED_KEPT", "CONFIRMED_KEPT", "ORPHAN_REUSED", "CONFIRMED_KEPT_UNMATCHED")
+
+    /** Faces of this operation that undo can still restore. Stops after [limit]. */
+    private suspend fun countRestorable(op: MultiOp, limit: Int = Int.MAX_VALUE): Int {
+        var n = 0
+        for (r in op.faces) {
+            val f = dao.getFace(r.faceId) ?: continue
+            if (f.personId != r.newPerson || f.photoUri != r.photoUri) continue
+            val assignments = dao.getAssignmentsForFace(f.id)
+            if (assignments.none { it.id == r.assignmentId }) continue
+            val changed = assignments.any { it.id > r.assignmentId && (it.path !in multiReanalysisPaths || it.personId != r.newPerson) }
+            if (changed) continue
+            n++
+            if (n >= limit) break
+        }
+        return n
+    }
+
     suspend fun multiSplitUndoHistory(sourceId: Long): List<MultiUndoInfo> = mutex.withLock {
-        loadMultiOps(sourceId).map { MultiUndoInfo(it.id, it.kind, it.createdAt, it.faces.size) }
+        loadMultiOps(sourceId).map {
+            val restorable = countRestorable(it, 1)
+            if (restorable == 0) AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_SKIPPED: person $sourceId op ${it.id}: 0 of ${it.faces.size} faces can be restored; skipped so earlier splits can be undone")
+            MultiUndoInfo(it.id, it.kind, it.createdAt, it.faces.size, restorable)
+        }
     }
 
     /** Undoes the newest operation of [sourceId] first. Restores faces, removes learned '아님' rows added by it, deletes created persons only if nothing else was added. */
     suspend fun undoMultiSplit(sourceId: Long, opId: Long): Int = withEditLock {
         val ops = loadMultiOps(sourceId)
         val op = ops.firstOrNull { it.id == opId } ?: return@withEditLock 0
-        if (ops.first().id != op.id) {
-            AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_UNDO_ORDER: person $sourceId op $opId is not the newest (${ops.first().id}); undo newer operations first")
-            return@withEditLock -4
+        val newerEmpty = ArrayList<MultiOp>()
+        for (newer in ops.takeWhile { it.id != op.id }) {
+            if (countRestorable(newer, 1) == 0) {
+                newerEmpty.add(newer)
+            } else {
+                AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_UNDO_ORDER: person $sourceId op $opId is not the newest undoable operation (${newer.id}); undo newer operations first")
+                return@withEditLock -4
+            }
+        }
+        for (newer in newerEmpty) {
+            AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_SKIPPED: person $sourceId op ${newer.id}: no restorable faces; skipping it to undo earlier op $opId")
         }
         if (backupBeforeFaceEdit("face_multi_split_undo") == null) return@withEditLock -2
         var restored = 0
@@ -2658,6 +2778,10 @@ class FaceIndex private constructor(private val context: Context) {
             if (restored > 0) {
                 refreshPhotos(uris)
                 sqlDb().execSQL("UPDATE multi_split_ops SET undone = 1 WHERE id = ?", arrayOf<Any>(op.id))
+                for (newer in newerEmpty) {
+                    sqlDb().execSQL("UPDATE multi_split_ops SET undone = 2 WHERE id = ?", arrayOf<Any>(newer.id))
+                    AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_SKIPPED: person $sourceId op ${newer.id}: marked skipped (2), not undone; 0 faces restored from it")
+                }
             }
         }
         clustering = null
