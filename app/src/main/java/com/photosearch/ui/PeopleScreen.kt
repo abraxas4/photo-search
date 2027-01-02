@@ -128,8 +128,22 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun planCleanup(personId: Long) = withContext(Dispatchers.Default) { faces.planCleanup(personId) }
 
     fun applyRemove(plan: FaceIndex.RemovePlan, kept: Set<Long>, done: () -> Unit) = viewModelScope.launch(Dispatchers.Default) {
-        try { faces.applyRemove(plan, kept); withContext(Dispatchers.Main) { done() } } catch (e: Exception) { AppLogger.e("People", "remove failed", e) }
+        try {
+            val ok = faces.applyRemove(plan, kept)
+            withContext(Dispatchers.Main) { if (ok) done() else notifyBackupFailed() }
+        } catch (e: Exception) { AppLogger.e("People", "remove failed", e) }
     }
+
+    /** v1.0.26: look-alike removal where candidates started unchecked; only [checked] look-alikes are removed. */
+    fun applyRemoveChecked(plan: FaceIndex.RemovePlan, checked: Set<Long>, done: () -> Unit) = viewModelScope.launch(Dispatchers.Default) {
+        try {
+            val ok = faces.applyRemove(plan, emptySet(), checkedLookalikes = checked)
+            withContext(Dispatchers.Main) { if (ok) done() else notifyBackupFailed() }
+        } catch (e: Exception) { AppLogger.e("People", "remove failed", e) }
+    }
+
+    var backupFailedNotice by androidx.compose.runtime.mutableStateOf(false)
+    private fun notifyBackupFailed() { backupFailedNotice = true }
 
     fun learnedCount(personId: Long) = com.photosearch.data.PhotoDatabase.dbEpoch.flatMapLatest { ioDb { faces.observeRejectCount(personId) }.safeDb("learned count") }
 
@@ -1062,6 +1076,8 @@ fun PersonDetailScreen(
         SplitPreviewScreen(
             plan = sp, sourceLabel = PeoplePicker.label(person),
             targetLabel = sp.targetId?.let { tid -> all.firstOrNull { it.id == tid }?.let { PeoplePicker.label(it) } ?: "이름 없음 $tid" },
+            destLabels = all.associate { it.id to PeoplePicker.label(it) },
+            destCovers = all.associate { it.id to it.coverFaceId },
             vm = vm,
             onCancel = { splitPreview = null },
             onConfirmSource = { fid -> scope.launch { vm.confirmAnchors(setOf(fid)); notify("${PeoplePicker.label(person)} 기준 얼굴로 저장했어요") } },
@@ -1081,9 +1097,19 @@ fun PersonDetailScreen(
         }
     }
 
+    if (vm.backupFailedNotice) {
+        AlertDialog(
+            onDismissRequest = { vm.backupFailedNotice = false },
+            title = { Text("백업 실패") },
+            text = { Text("DB 백업에 실패해서 아무것도 바꾸지 않았어요. 로그를 확인해 주세요.") },
+            confirmButton = { TextButton(onClick = { vm.backupFailedNotice = false }) { Text("확인") } }
+        )
+    }
+
     removePlan?.let { rp ->
-        var kept by remember(rp) { mutableStateOf(emptySet<Long>()) }
-        val going = rp.removes.filter { it.picked || it.faceId !in kept }
+        // v1.0.26: look-alike candidates start UNCHECKED; only checked ones are removed.
+        var checked by remember(rp) { mutableStateOf(emptySet<Long>()) }
+        val going = rp.removes.filter { it.picked || it.faceId in checked }
         val goingPhotos = going.map { it.photoUri }.distinct().size
         AlertDialog(
             onDismissRequest = { removePlan = null },
@@ -1091,18 +1117,18 @@ fun PersonDetailScreen(
             text = {
                 Column {
                     Text(if (rp.isCleanup) "이 사람의 다른 얼굴들과 덜 닮은 얼굴이에요(덜 닮은 순). 이 사람이 맞는 얼굴은 눌러서 남기세요. 뺀 얼굴은 더 닮은 사람에게 가거나 '이름 없음'이 돼요."
-                        else "고른 얼굴과 더 닮은 얼굴이에요. 이 사람이 맞는 얼굴은 눌러서 남기세요.")
-                    Text("뺀 얼굴은 기억해서, 앞으로 닮은 얼굴은 이 사람에 자동으로 넣지 않아요.", style = MaterialTheme.typography.bodySmall)
+                        else "고른 얼굴과 닮은 얼굴이에요. 처음에는 모두 선택 해제예요. 같이 뺄 얼굴만 눌러서 체크하세요.")
+                    Text("뺀 얼굴(고른 얼굴과 체크한 얼굴)만 기억해서, 앞으로 닮은 얼굴은 이 사람에 자동으로 넣지 않아요. 적용 전에 DB를 백업해요.", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(8.dp))
                     LazyVerticalGrid(columns = GridCells.Adaptive(56.dp), modifier = Modifier.heightIn(max = 300.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         items(rp.removes, key = { it.faceId }) { r ->
-                            val stays = r.faceId in kept
+                            val on = r.faceId in checked
                             Box(Modifier.clickable(enabled = !r.picked) {
-                                kept = if (stays) kept - r.faceId else kept + r.faceId
-                            }.alpha(if (stays) 0.3f else 1f)) {
+                                checked = if (on) checked - r.faceId else checked + r.faceId
+                            }.alpha(if (r.picked || on) 1f else 0.45f)) {
                                 FaceThumb(r.faceId, vm, 52.dp)
-                                if (stays) Text("남김", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                                if (on) Text("뺄 얼굴", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                                 if (r.picked) Text("선택", Modifier.align(Alignment.BottomCenter), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -1117,9 +1143,9 @@ fun PersonDetailScreen(
                     }) { Text("이것만") }
                     TextButton(enabled = going.isNotEmpty(), onClick = {
                         removePlan = null
-                        val k = kept
-                        AppLogger.i("People", "FACE_REMOVE_PREVIEW: ${if (rp.isCleanup) "정리" else "빼기"} person ${rp.personId}: ${rp.removes.size} proposed, ${k.size} kept, ${going.size} out")
-                        vm.applyRemove(rp, k) { notify("${going.size}개 뺐어요 (사진 ${goingPhotos}장)") }
+                        val ck = checked
+                        AppLogger.i("People", "FACE_REMOVE_PREVIEW: 빼기 person ${rp.personId}: ${rp.removes.size - 1} look-alikes proposed, ${ck.size} checked, ${going.size} out (started unchecked)")
+                        vm.applyRemoveChecked(rp, ck) { notify("${going.size}개 뺐어요 (사진 ${goingPhotos}장)") }
                     }) { Text("${going.size}개 빼기") }
                 }
             },

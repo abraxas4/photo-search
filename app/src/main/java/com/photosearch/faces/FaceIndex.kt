@@ -963,20 +963,26 @@ class FaceIndex private constructor(private val context: Context) {
         RemovePlan(personId, null, removes, earlier.size)
     }
 
-    suspend fun applyRemove(plan: RemovePlan, kept: Set<Long> = emptySet()) = mutex.withLock {
+    /**
+     * v1.0.26: [checkedLookalikes] != null means the preview started UNCHECKED: only the picked face and the
+     * look-alikes the user checked are removed, only those are learned as '아님', and unchecked look-alikes stay
+     * without being confirmed. A DB backup is made before applying.
+     */
+    suspend fun applyRemove(plan: RemovePlan, kept: Set<Long> = emptySet(), checkedLookalikes: Set<Long>? = null): Boolean = mutex.withLock {
         val c = clusters()
-        val person = dao.getPerson(plan.personId) ?: return@withLock
-        if (person.unsorted == 1) return@withLock
+        val person = dao.getPerson(plan.personId) ?: return@withLock false
+        if (person.unsorted == 1) return@withLock false
+        if (backupBeforeFaceEdit("face_remove") == null) return@withLock false
         val now = System.currentTimeMillis()
         runInTransaction {
-        for (r in plan.removes) if (!r.picked && r.faceId in kept) {
+        if (checkedLookalikes == null) for (r in plan.removes) if (!r.picked && r.faceId in kept) {
             val f = dao.getFace(r.faceId) ?: continue
             if (f.personId != plan.personId) continue
             dao.setConfirmed(f.id)
             if (f.aligned == 1 && inCache.add(f.id)) c.add(f.personId, FaceClustering.fromBytes(f.embedding))
             recordAssignmentForFace(f, plan.personId, source = "manual", path = "REMOVE_KEPT_CONFIRMED", bestSim = r.simPerson, now = now)
         }
-        val going = plan.removes.filter { it.picked || it.faceId !in kept }
+        val going = plan.removes.filter { it.picked || (if (checkedLookalikes != null) it.faceId in checkedLookalikes else it.faceId !in kept) }
             .mapNotNull { r -> dao.getFace(r.faceId)?.takeIf { it.personId == plan.personId }?.let { r to it } }
         var learned = 0
         for ((_, f) in going) if (learnReject(c, plan.personId, f, now)) learned++
@@ -1006,9 +1012,11 @@ class FaceIndex private constructor(private val context: Context) {
             if (going.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_CLEANUP_SUMMARY: ${going.size} faces out of person ${plan.personId} ($newClusters new clusters), ${plan.removes.size - going.size} kept")
         }
         AppLogger.i("FaceIndex", "FACE_REJECT_LEARNED: +$learned from ${if (plan.isCleanup) "정리" else "빼기"}; ${learnedNote(c, plan.personId)} (${going.size} faces in ${uris.size} photos)")
+        if (checkedLookalikes != null) AppLogger.i("FaceIndex", "FACE_REMOVE_CHECKED_ONLY: person ${plan.personId}: picked + ${checkedLookalikes.size} checked look-alikes removed and learned; ${plan.removes.count { !it.picked && it.faceId !in checkedLookalikes }} unchecked look-alikes stayed without learning or confirmation")
         deleteIfEmptyUnnamed(plan.personId)
         refreshPhotos(uris)
         }
+        true
     }
 
     suspend fun removeFace(faceId: Long) {
@@ -1086,6 +1094,10 @@ class FaceIndex private constructor(private val context: Context) {
         val anchorsPerPerson = LinkedHashMap<Long, Pair<String, Int>>()
         var anchorsCount = 0
         var skippedNoAnchor = 0
+        var rejectPersonsIgnored = 0
+        var vetoedByReject = 0
+        val rejectModels = HashMap<Long, FaceClustering.RejectModel>()
+        var skippedNoAnchorUnnamed = 0
         for (p in persons) {
             // v1.0.25: unnamed persons (e.g. a split-off "이름 없음 N") with confirmed anchors are references too.
             if (p.unsorted == 1) continue
@@ -1110,20 +1122,24 @@ class FaceIndex private constructor(private val context: Context) {
                 )
             }
             if (confirmed.isEmpty()) {
-                skippedNoAnchor++
+                if (p.name.isNullOrBlank()) skippedNoAnchorUnnamed++ else skippedNoAnchor++
                 continue
             }
             anchoredNamedIds.add(p.id)
-            anchorsPerPerson[p.id] = (p.name ?: "") to confirmed.size
+            anchorsPerPerson[p.id] = (p.name?.takeIf { it.isNotBlank() } ?: "이름 없음 ${p.id}") to confirmed.size
             anchorsCount += confirmed.size
             ref.put(p.id, true, confirmed.map { FaceClustering.fromBytes(it.embedding) })
-            rejects[p.id]?.let { rs -> ref.setRejects(p.id, rs.map { FaceClustering.fromBytes(it.embedding) }) }
+            // v1.0.26: reclassify decides from confirmed anchors only; '아님' memory is not used to decide (it may be polluted), like the general cleanup.
+            // A destination's '아님' memory can only VETO a move TO that destination (explicit user exclusion), never cause an unassign.
+            if (!rejects[p.id].isNullOrEmpty()) rejectPersonsIgnored++
+            rejects[p.id]?.let { rs -> rejectModels[p.id] = FaceClustering.RejectModel.of(rs.map { FaceClustering.fromBytes(it.embedding) }) }
         }
         // v1.0.25: same anchor rule as the split cleanup (anchorSets); logged if the two ever disagree.
         val sharedAnchors = anchorSets()
         val sharedCount = sharedAnchors.byPerson.values.sumOf { it.size }
         if (sharedCount != anchorsCount) AppLogger.w("FaceIndex", "FACE_ANCHOR_RULE_MISMATCH: reclassify anchors=$anchorsCount, shared anchorSets=$sharedCount")
         else AppLogger.i("FaceIndex", "FACE_ANCHOR_RULE_SHARED: reclassify uses the same anchor rule as split cleanup (anchors=$anchorsCount, unnamed anchored persons=${anchoredNamedIds.count { personMap[it]?.name.isNullOrBlank() }})")
+        AppLogger.i("FaceIndex", "FACE_RECLASSIFY_REJECTS_IGNORED: '아님' memory of $rejectPersonsIgnored persons not used to decide reclassify proposals (confirmed anchors only); $vetoedByReject moves vetoed because the destination remembers the face as '아님'; unnamed persons without anchors not counted as people without anchors ($skippedNoAnchorUnnamed)")
         val deferredIds = dao.getDeferredMoveFaceIds().toHashSet()
         val changes = ArrayList<ReclassifyChange>()
         var kept = 0
@@ -1159,8 +1175,14 @@ class FaceIndex private constructor(private val context: Context) {
             when {
                 (d.kind == FaceClustering.Kind.AUTO_ASSIGN || (d.kind == FaceClustering.Kind.JOIN && d.clusterId != null && d.clusterId in anchoredNamedIds)) && d.clusterId != null && d.clusterId != f.personId -> {
                     val toP = personMap[d.clusterId]
-                    changes.add(ReclassifyChange(f.id, f.photoUri, f.personId, cur.name, d.clusterId, toP?.name, d.bestSim, secSim, d.secondBestClusterId, isDeferredMove = isDeferred))
-                    moves++
+                    val rj = rejectModels[d.clusterId]?.sim(e) ?: Float.NaN
+                    if (!rj.isNaN() && rj >= d.bestSim) {
+                        vetoedByReject++
+                        kept++
+                    } else {
+                        changes.add(ReclassifyChange(f.id, f.photoUri, f.personId, cur.name, d.clusterId, toP?.name, d.bestSim, secSim, d.secondBestClusterId, isDeferredMove = isDeferred))
+                        moves++
+                    }
                 }
                 !unanchoredNamed && d.kind == FaceClustering.Kind.NEW && f.personId in anchoredNamedIds -> {
                     changes.add(ReclassifyChange(f.id, f.photoUri, f.personId, cur.name, null, null, if (d.bestSim.isNaN()) 0f else d.bestSim, secSim, d.secondBestClusterId, isDeferredMove = isDeferred))
@@ -1359,7 +1381,9 @@ class FaceIndex private constructor(private val context: Context) {
         val missingYears: List<Int>,
         val needsSourceAnchors: Boolean,
         val needsTargetAnchors: Boolean,
-        val revision: Long
+        val revision: Long,
+        /** v1.0.26: other unnamed persons whose confirmed anchors are similar (>= FACE_CLUSTER_SIM) to the target's anchors. */
+        val similarUnnamed: List<Long> = emptyList()
     ) {
         val isGeneral: Boolean get() = targetId == null
     }
@@ -1568,11 +1592,38 @@ class FaceIndex private constructor(private val context: Context) {
             }
         }
         if (protectedCount > 0) AppLogger.i("FaceIndex", "FACE_SPLIT_PROTECTED: person $sourceId: $protectedCount confirmed/unaligned/orphaned faces not examined")
-        if (marginSource > 0 || notBest > 0) AppLogger.i("FaceIndex", "FACE_SPLIT_MARGIN_SKIP: person $sourceId -> ${targetId ?: "any"}: $marginSource below margin ${Limits.FACE_SPLIT_MARGIN} vs source, $notBest not beating all other persons (rule: ${Limits.FACE_SPLIT_BEAT_ALL_RULE})")
+        if (marginSource > 0 || notBest > 0) AppLogger.i("FaceIndex", "FACE_SPLIT_MARGIN_SKIP: person $sourceId -> ${targetId ?: "any"}: $marginSource below margin ${Limits.FACE_SPLIT_MARGIN} vs source, $notBest where another person scored higher than N (rule: ${Limits.FACE_SPLIT_BEAT_ALL_RULE})")
         if (samePhotoN > 0 || samePhotoDup > 0) AppLogger.i("FaceIndex", "FACE_SPLIT_SAME_PHOTO_SKIP: $samePhotoN in photos that already have a face of person $targetId, $samePhotoDup extra candidates in the same photo -> '애매한 얼굴' (rule: ${Limits.FACE_SPLIT_SAME_PHOTO_RULE})")
         if (missing.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_SPLIT_ANCHOR_YEARS_MISSING: person $sourceId has faces but no confirmed anchor in years $missing")
+        if (targetId == null && !needsSrc) {
+            // v1.0.26: FACE_CLEANUP_PLAN-style cause counters for the anchor-based general check.
+            val all = dao.getFacesForPerson(sourceId).filter { it.confirmed != 1 && isEvidence(it) }
+            val srcA = anchors.byPerson[sourceId] ?: emptyList()
+            val rej = FaceClustering.RejectModel.of(dao.getRejectsForPerson(sourceId).map { FaceClustering.fromBytes(it.embedding) })
+            var lowEq = 0; var likeRemovedEq = 0
+            for (f in all) {
+                val e = FaceClustering.fromBytes(f.embedding)
+                val a = FaceSplitMath.topKMean(e, srcA)
+                val r = rej.sim(e)
+                if (a < FaceConfig.FACE_AUTO_ASSIGN_SIM) lowEq++
+                else if (!r.isNaN() && r >= a) likeRemovedEq++
+            }
+            AppLogger.i("FaceIndex", "FACE_CLEANUP_PLAN: person $sourceId (${all.size} unconfirmed examined, anchor-based v1.0.26); proposed=${proposed.size + notIn.size} (low=$lowEq: source anchor score < ${FaceConfig.FACE_AUTO_ASSIGN_SIM}, likeRemoved=$likeRemovedEq: '아님' memory >= source score, memory NOT used for proposals) in ${System.currentTimeMillis() - t0} ms")
+        }
         AppLogger.i("FaceIndex", "FACE_SPLIT_PLAN: person $sourceId -> ${targetId ?: "any other person"}: sourceAnchors=$srcAnchors, targetAnchors=$tgtAnchors, topK=${Limits.FACE_SPLIT_TOP_K}, margin=${Limits.FACE_SPLIT_MARGIN} (NEEDS APPROVAL), proposed=${proposed.size}, notInAnchors=${notIn.size}, ambiguous=${ambiguous.size}, belowGate=$belowGate, needsSourceAnchors=$needsSrc, needsTargetAnchors=$needsTgt, candidatesByMargin=${marginCounts.entries.joinToString(",") { "${it.key}:${it.value}" }}, anchorYears=$yearCounts, missingYears=$missing in ${System.currentTimeMillis() - t0} ms")
-        SplitPlan(sourceId, targetId, proposed.sortedByDescending { it.margin }, notIn, ambiguous, srcAnchors, tgtAnchors, yearCounts, unknownYears, missing, needsSrc, needsTgt, reindexRevision)
+        val similarUnnamed = ArrayList<Long>()
+        if (targetId != null) {
+            val tgtA = anchors.byPerson[targetId] ?: emptyList()
+            val names = dao.getAllPersons().associateBy { it.id }
+            for ((pid, list) in anchors.byPerson) {
+                if (pid == sourceId || pid == targetId || list.isEmpty() || tgtA.isEmpty()) continue
+                if (!names[pid]?.name.isNullOrBlank()) continue
+                val sim = tgtA.map { FaceSplitMath.topKMean(it, list) }.average().toFloat()
+                if (sim >= FaceConfig.FACE_CLUSTER_SIM) similarUnnamed.add(pid)
+            }
+            if (similarUnnamed.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_SPLIT_SIMILAR_UNNAMED: target $targetId looks similar (>= ${FaceConfig.FACE_CLUSTER_SIM}) to unnamed persons $similarUnnamed; suggest merging them first")
+        }
+        SplitPlan(sourceId, targetId, proposed.sortedByDescending { it.margin }, notIn, ambiguous, srcAnchors, tgtAnchors, yearCounts, unknownYears, missing, needsSrc, needsTgt, reindexRevision, similarUnnamed)
     }
 
     private fun cand(s: Scored, reason: String) = SplitCandidate(s.f.id, s.f.photoUri, s.a, s.b, s.other, s.otherId, s.dest.takeIf { it >= 0 }, s.year, reason)

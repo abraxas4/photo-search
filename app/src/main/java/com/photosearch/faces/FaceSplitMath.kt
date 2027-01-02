@@ -18,14 +18,15 @@ object FaceSplitMath {
 
     /**
      * Proposal rule for moving face x from the source person to target N:
-     * B >= FACE_AUTO_ASSIGN_SIM, B - A >= margin, and (rule "N must beat all persons") B - bestOther >= margin,
-     * where bestOther is the best score against any OTHER person's confirmed anchors (NaN if none).
+     * v1.0.26: B >= FACE_AUTO_ASSIGN_SIM, B - A >= margin (margin only against the source person), and
+     * (rule "N must be top-1") B >= bestOther, where bestOther is the best score against any OTHER person's
+     * confirmed anchors (NaN if none). No margin against other persons, so fragments of the same child do not block N.
      */
     fun judge(a: Float, b: Float, bestOther: Float, margin: Float = Limits.FACE_SPLIT_MARGIN): Verdict {
         if (b.isNaN()) return Verdict.NO_TARGET_ANCHORS
         if (b < FaceConfig.FACE_AUTO_ASSIGN_SIM) return Verdict.BELOW_GATE
         if (!a.isNaN() && b - a < margin) return Verdict.MARGIN_SOURCE
-        if (!bestOther.isNaN() && b - bestOther < margin) return Verdict.NOT_BEST_OTHER
+        if (!bestOther.isNaN() && b < bestOther) return Verdict.NOT_BEST_OTHER
         return Verdict.PROPOSE
     }
 

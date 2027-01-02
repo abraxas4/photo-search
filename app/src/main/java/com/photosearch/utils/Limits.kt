@@ -33,7 +33,7 @@ object Limits {
     const val FACE_SPLIT_TOP_K = 3
 
     /** PROPOSAL (new in v1.0.25, NEEDS APPROVAL): rule. N must beat ALL other persons' confirmed anchors by FACE_SPLIT_MARGIN, not only the source. */
-    const val FACE_SPLIT_BEAT_ALL_RULE = "propose for N only if N beats every other person's confirmed anchors by FACE_SPLIT_MARGIN"
+    const val FACE_SPLIT_BEAT_ALL_RULE = "propose for N only if N is the most similar person (top-1) among all other persons; FACE_SPLIT_MARGIN applies only against the source person (v1.0.26)"
 
     /** PROPOSAL (new in v1.0.25, NEEDS APPROVAL): rule. Same-photo: a photo that already has any face of N is not proposed; at most one candidate per photo (highest score); the rest go to '애매한 얼굴'. */
     const val FACE_SPLIT_SAME_PHOTO_RULE = "no candidate from a photo that already has a face of N; one candidate per photo (highest score)"
