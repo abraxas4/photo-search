@@ -145,9 +145,10 @@ class V1027FixesTest {
         val old = (0 until 5).map { i -> manual.copyTo(File(dir(), "photo_search_face_remove_20200101_00000${i}_000.db")) }
         removeOne(p)
         val auto = DbBackup.listBackups(ctx).filter { DbBackup.isPreEditBackup(it) }
-        assertEquals(Limits.FACE_EDIT_BACKUP_KEEP, auto.size)
+        assertEquals(Limits.FACE_EDIT_BACKUP_KEEP + 1, auto.size)   // + first backup of 2020-01-01 (v1.0.28)
         assertEquals(3, Limits.FACE_EDIT_BACKUP_KEEP)
-        assertFalse(old[0].exists())
+        assertTrue(old[0].exists())
+        assertFalse(old[1].exists())
         assertTrue(old[4].exists())
         assertTrue(manual.exists())
         for (n in protectedNames) assertTrue(n, File(dir(), n).exists())

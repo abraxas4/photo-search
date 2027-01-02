@@ -260,13 +260,41 @@ object DbBackup {
         return ok
     }
 
+    private fun backupDay(f: File): String = f.name.takeLast(22).take(8)
+
+    /** The earliest remaining automatic pre-edit backup of each calendar day (from the timestamp in the file name). */
+    fun dailyFirstBackups(context: Context, newest: File? = null): Set<String> {
+        val all = preEditBackups(context)
+        val ordered = if (newest != null) listOf(newest) + all.filter { it.name != newest.name } else all
+        val first = LinkedHashMap<String, File>()
+        for (f in ordered.asReversed()) {
+            val day = backupDay(f)
+            if (day !in first) first[day] = f
+        }
+        return first.values.map { it.name }.toSet()
+    }
+
     private fun rotatePreEdit(context: Context, keep: Int, newest: File? = null) {
         val all = preEditBackups(context)
         val ordered = if (newest != null) listOf(newest) + all.filter { it.name != newest.name } else all
+        val daily = dailyFirstBackups(context, newest)
+        val prefs = context.getSharedPreferences("db_backup_policy", Context.MODE_PRIVATE)
+        val firstAfterUpdate = !prefs.getBoolean("daily_first_v28", false)
+        var keptDaily = 0
         for (f in ordered.drop(keep)) {
             val size = f.length()
-            if (deleteBackupFiles(f)) AppLogger.i("DbBackup", "FACE_DB_BACKUP_ROTATED: deleted old pre-edit backup ${f.name} ($size bytes); keeping $keep (FACE_EDIT_BACKUP_KEEP=${Limits.FACE_EDIT_BACKUP_KEEP}, NEEDS APPROVAL)")
+            if (f.name in daily) {
+                keptDaily++
+                continue
+            }
+            if (deleteBackupFiles(f)) AppLogger.i("DbBackup", "FACE_DB_BACKUP_ROTATED: deleted old pre-edit backup ${f.name} ($size bytes); keeping newest $keep plus first automatic backup of each day (FACE_EDIT_BACKUP_KEEP=${Limits.FACE_EDIT_BACKUP_KEEP}, approved)")
             else AppLogger.e("DbBackup", "FACE_DB_BACKUP_ROTATE_FAILED: could not delete ${f.name}")
+        }
+        if (keptDaily > 0 && newest != null) AppLogger.i("DbBackup", "FACE_DB_BACKUP_DAILY_KEPT: $keptDaily older pre-edit backups kept because each is the first automatic backup of its day: ${ordered.drop(keep).filter { it.name in daily }.joinToString(",") { it.name }}")
+        if (firstAfterUpdate) {
+            val remaining = preEditBackups(context)
+            AppLogger.i("DbBackup", "FACE_DB_BACKUP_POLICY_V28: first rotation after update; before=${ordered.size}, remaining=${remaining.size}, daily first backups=${daily.size}, newest kept=$keep; pre-existing backups were pruned only by the same rule")
+            prefs.edit().putBoolean("daily_first_v28", true).apply()
         }
     }
 
@@ -293,17 +321,32 @@ object DbBackup {
         val dir = File(context.filesDir, BACKUP_DIR).apply { mkdirs() }
         val need = requiredBackupBytes(context, db)
         var free = freeSpaceProvider(dir)
-        while (free < need) {
+        if (free < need) {
             val all = preEditBackups(context)
-            if (all.size <= 1) break
-            val oldest = all.last()
-            val size = oldest.length()
-            if (!deleteBackupFiles(oldest)) {
-                AppLogger.e("DbBackup", "FACE_DB_BACKUP_ROTATE_FAILED: could not delete ${oldest.name} to free space")
-                break
+            val daily = dailyFirstBackups(context)
+            // Candidates: everything except the newest pre-edit backup. Non-daily backups first, oldest first; daily first backups last.
+            val older = all.drop(1).asReversed()
+            val candidates = older.filter { it.name !in daily } + older.filter { it.name in daily }
+            val reclaimable = candidates.sumOf { it.length() }
+            AppLogger.w("DbBackup", "FACE_DB_BACKUP_SPACE_CHECK: before $reason free=$free, need=$need, shortfall=${need-free}, reclaimable=$reclaimable from ${candidates.size} deletable automatic backups")
+            if (free + reclaimable >= need) {
+                for (f in candidates) {
+                    if (free >= need) break
+                    val size = f.length()
+                    if (!deleteBackupFiles(f)) {
+                        AppLogger.e("DbBackup", "FACE_DB_BACKUP_ROTATE_FAILED: could not delete ${f.name} to free space")
+                        break
+                    }
+                    AppLogger.w("DbBackup", "FACE_DB_BACKUP_ROTATED: low space before $reason (free=$free, need=$need); deleted pre-edit backup ${f.name} ($size bytes, dailyFirst=${f.name in daily}); newest pre-edit backup kept")
+                    free = maxOf(freeSpaceProvider(dir), free + size)
+                }
+                if (free >= need) {
+                    val actual = freeSpaceProvider(dir)
+                    if (actual < free) AppLogger.w("DbBackup", "FACE_DB_BACKUP_SPACE_CHECK: reported free space $actual after deletion, estimated $free")
+                }
+            } else {
+                AppLogger.w("DbBackup", "FACE_DB_BACKUP_NO_DELETE: deleting all reclaimable backups would not free enough space before $reason (free=$free + reclaimable=$reclaimable < need=$need); no backup deleted, asking the user")
             }
-            AppLogger.w("DbBackup", "FACE_DB_BACKUP_ROTATED: low space before $reason (free=$free, need=$need); deleted oldest pre-edit backup ${oldest.name} ($size bytes); newest pre-edit backup kept")
-            free = freeSpaceProvider(dir)
         }
         if (free < need) {
             val msg = "not enough storage for backup before $reason: need $need bytes, free $free bytes"
@@ -315,37 +358,56 @@ object DbBackup {
         res
     }
 
+    /** Thrown before any edit is written; the caller releases the face lock, asks the user, and reruns the edit. */
+    class ConsentRequired(val reason: String, message: String) : RuntimeException(message)
+
+    class Decision(val reason: String, val consent: Consent) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        companion object Key : kotlin.coroutines.CoroutineContext.Key<Decision>
+        var used = false
+    }
+
+    private val consentMutex = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun askConsent(reason: String, message: String): Consent {
+        consentMutex.lock()
+        val req = ConsentRequest(reason, message)
+        try {
+            consentRequest.value = req
+            return req.answer.await()
+        } finally {
+            consentRequest.compareAndSet(req, null)
+            consentMutex.unlock()
+        }
+    }
+
     /**
      * Returns true when the edit may proceed: a backup was made, or storage was insufficient and the user explicitly
      * chose to continue without a backup for this one edit.
      */
     suspend fun preEditBackup(context: Context, db: PhotoDatabase, reason: String): Boolean {
-        while (true) {
-            val res = makePreEditBackup(context, db, reason)
-            if (res !is BackupResult.Failed) return true
-            if (!res.noSpace || !consentUiAvailable) {
-                AppLogger.e("FaceIndex", "FACE_DB_BACKUP_ABORT: $reason aborted because DB backup failed: ${res.reason}")
-                return false
-            }
-            val req = ConsentRequest(reason, res.reason)
-            consentRequest.value = req
-            val decision = try {
-                req.answer.await()
-            } finally {
-                consentRequest.compareAndSet(req, null)
-            }
-            when (decision) {
-                Consent.PROCEED_WITHOUT_BACKUP -> {
-                    AppLogger.w("FaceIndex", "FACE_DB_BACKUP_SKIPPED_BY_USER: $reason proceeds without a new backup because storage is insufficient and the user explicitly confirmed (${res.reason})")
-                    return true
-                }
-                Consent.RETRY -> AppLogger.i("FaceIndex", "FACE_DB_BACKUP_RETRY: user retries the backup before $reason")
-                Consent.CANCEL -> {
-                    AppLogger.i("FaceIndex", "FACE_DB_BACKUP_ABORT: $reason aborted; storage insufficient and the user did not confirm continuing without backup")
-                    return false
-                }
-            }
+        val decision = kotlinx.coroutines.currentCoroutineContext()[Decision.Key]?.takeIf { it.reason == reason && !it.used }
+        decision?.used = true
+        if (decision?.consent == Consent.CANCEL) {
+            AppLogger.i("FaceIndex", "FACE_DB_BACKUP_ABORT: $reason aborted; storage insufficient and the user did not confirm continuing without backup")
+            return false
         }
+        if (decision?.consent == Consent.PROCEED_WITHOUT_BACKUP) {
+            // If space became available meanwhile, still make the backup.
+            val dir = File(context.filesDir, BACKUP_DIR)
+            if (freeSpaceProvider(dir) >= requiredBackupBytes(context, db)) {
+                val again = makePreEditBackup(context, db, reason)
+                if (again !is BackupResult.Failed) return true
+            }
+            AppLogger.w("FaceIndex", "FACE_DB_BACKUP_SKIPPED_BY_USER: $reason proceeds without a new backup because storage is insufficient and the user explicitly confirmed")
+            return true
+        }
+        val res = makePreEditBackup(context, db, reason)
+        if (res !is BackupResult.Failed) return true
+        if (!res.noSpace || !consentUiAvailable) {
+            AppLogger.e("FaceIndex", "FACE_DB_BACKUP_ABORT: $reason aborted because DB backup failed: ${res.reason}")
+            return false
+        }
+        throw ConsentRequired(reason, res.reason)
     }
 
     /** Manual deletion from the in-app backup list. Only files directly inside the backup folder can be deleted. */

@@ -122,6 +122,7 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun planSplitCleanup(sourceId: Long, targetId: Long?) = withContext(Dispatchers.Default) { try { faces.planSplitCleanup(sourceId, targetId) } catch (e: Exception) { AppLogger.e("People", "split cleanup plan failed", e); null } }
     suspend fun applySplitCleanup(plan: FaceIndex.SplitPlan, checked: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applySplitCleanup(plan, checked) } catch (e: Exception) { AppLogger.e("People", "split cleanup apply failed", e); -3 } }
     suspend fun checkAnchorCandidates(personId: Long, ids: Set<Long>) = withContext(Dispatchers.Default) { try { faces.checkAnchorCandidates(personId, ids) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "anchor check failed", e); null } }
+    suspend fun anchorFacesByYear(personId: Long) = withContext(Dispatchers.IO) { try { faces.anchorFacesByYear(personId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "anchor faces by year failed", e); emptyList() } }
     suspend fun saveAnchorBatch(personId: Long, ids: Set<Long>) = withContext(Dispatchers.IO) { try { faces.saveAnchorBatch(personId, ids) } catch (e: Exception) { AppLogger.e("People", "save anchors failed", e); 0 } }
     suspend fun lastAnchorBatch(personId: Long) = withContext(Dispatchers.IO) { try { faces.lastAnchorBatch(personId) } catch (e: Exception) { AppLogger.e("People", "last anchors failed", e); emptyList() } }
     suspend fun undoLastAnchorBatch(personId: Long) = withContext(Dispatchers.IO) { try { faces.undoLastAnchorBatch(personId) } catch (e: Exception) { AppLogger.e("People", "undo anchors failed", e); 0 } }
@@ -639,7 +640,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                     Text("앱 삭제 시 내부 백업도 지워집니다. 중요한 백업은 '내보내기'로 외부 폴더에 보관하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("내보낸 백업 파일은 암호화되지 않아요. 얼굴 정보와 사진 속 글자(OCR)가 그대로 들어 있으니 안전한 곳에만 보관하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     Text("전체 용량: ${backupSize(backups.sumOf { it.length() })}", style = MaterialTheme.typography.bodyMedium)
-                    Text("편집 전 자동 백업은 최근 ${com.photosearch.utils.Limits.FACE_EDIT_BACKUP_KEEP}개만 보관해요. 직접 만든 백업, 가져온 백업, 업데이트·복원 전 백업은 자동으로 지우지 않아요.", style = MaterialTheme.typography.bodySmall)
+                    Text("편집 전 자동 백업은 최근 ${com.photosearch.utils.Limits.FACE_EDIT_BACKUP_KEEP}개와 날마다 처음 만든 백업을 보관해요. 직접 만든 백업, 가져온 백업, 업데이트·복원 전 백업은 자동으로 지우지 않아요.", style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("외부 백업 가져오기") }
                     if (backups.isEmpty()) {
                         Text("저장된 DB 백업이 없어요. 아래 '지금 백업'으로 만들거나 마이그레이션·재분류 시 자동 생성돼요.")

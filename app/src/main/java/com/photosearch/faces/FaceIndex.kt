@@ -713,18 +713,18 @@ class FaceIndex private constructor(private val context: Context) {
      * Merged faces keep confirmed=0 (only explicit 본인 맞음 / manual move sets confirmed=1).
      * Returns -1 if preview became stale because a reindex ran (logged FACE_PREVIEW_STALE).
      */
-    suspend fun applyMergePreview(plan: MergePreviewPlan, confirmedFaceIds: Set<Long>): Int = mutex.withLock {
+    suspend fun applyMergePreview(plan: MergePreviewPlan, confirmedFaceIds: Set<Long>): Int = withEditLock {
         if (plan.revision != reindexRevision) {
             AppLogger.w("FaceIndex", "FACE_PREVIEW_STALE: merge preview rejected (reindex ran: planRev=${plan.revision}, curRev=$reindexRevision)")
-            return@withLock -1
+            return@withEditLock -1
         }
         if (dao.getPerson(plan.targetPersonId) == null) {
             AppLogger.w("FaceIndex", "FACE_PREVIEW_STALE: merge preview rejected (target person ${plan.targetPersonId} no longer exists)")
-            return@withLock -1
+            return@withEditLock -1
         }
         if (plan.fragmentPersonId != null) {
-            if (plan.candidates.none { it.faceId in confirmedFaceIds }) return@withLock 0
-            if (backupBeforeFaceEdit("face_fragment_merge") == null) return@withLock -2
+            if (plan.candidates.none { it.faceId in confirmedFaceIds }) return@withEditLock 0
+            if (backupBeforeFaceEdit("face_fragment_merge") == null) return@withEditLock -2
         }
         val c = clusters()
         val now = System.currentTimeMillis()
@@ -995,11 +995,11 @@ class FaceIndex private constructor(private val context: Context) {
      * look-alikes the user checked are removed, only those are learned as '아님', and unchecked look-alikes stay
      * without being confirmed. A DB backup is made before applying.
      */
-    suspend fun applyRemove(plan: RemovePlan, kept: Set<Long> = emptySet(), checkedLookalikes: Set<Long>? = null): Boolean = mutex.withLock {
+    suspend fun applyRemove(plan: RemovePlan, kept: Set<Long> = emptySet(), checkedLookalikes: Set<Long>? = null): Boolean = withEditLock {
         val c = clusters()
-        val person = dao.getPerson(plan.personId) ?: return@withLock false
-        if (person.unsorted == 1) return@withLock false
-        if (backupBeforeFaceEdit("face_remove") == null) return@withLock false
+        val person = dao.getPerson(plan.personId) ?: return@withEditLock false
+        if (person.unsorted == 1) return@withEditLock false
+        if (backupBeforeFaceEdit("face_remove") == null) return@withEditLock false
         val now = System.currentTimeMillis()
         runInTransaction {
         if (checkedLookalikes == null) for (r in plan.removes) if (!r.picked && r.faceId in kept) {
@@ -1253,14 +1253,14 @@ class FaceIndex private constructor(private val context: Context) {
      * Returns -1 if preview is stale (reindex ran, logged FACE_PREVIEW_STALE),
      * or -2 if DB backup failed (aborted, logged FACE_DB_BACKUP_ABORT).
      */
-    suspend fun applyReclassify(plan: ReclassifyPlan, acceptedFaceIds: Set<Long>): Int = mutex.withLock {
+    suspend fun applyReclassify(plan: ReclassifyPlan, acceptedFaceIds: Set<Long>): Int = withEditLock {
         if (plan.revision != reindexRevision) {
             AppLogger.w("FaceIndex", "FACE_PREVIEW_STALE: reclassify preview rejected (reindex ran: planRev=${plan.revision}, curRev=$reindexRevision)")
-            return@withLock -1
+            return@withEditLock -1
         }
         val toApply = plan.changes.filter { it.faceId in acceptedFaceIds }
-        if (toApply.isEmpty()) return@withLock 0
-        if (!DbBackup.preEditBackup(context, db, "reclassify")) return@withLock -2
+        if (toApply.isEmpty()) return@withEditLock 0
+        if (!DbBackup.preEditBackup(context, db, "reclassify")) return@withEditLock -2
         val now = System.currentTimeMillis()
         val uris = HashSet<String>()
         val touched = HashSet<Long>()
@@ -1444,6 +1444,26 @@ class FaceIndex private constructor(private val context: Context) {
         return y
     }
 
+    /**
+     * v1.0.28: runs an edit under the face lock. If storage is insufficient for the backup, the attempt stops before
+     * writing, the lock is released while the user decides, and the whole edit is rerun (re-checking its preconditions).
+     */
+    private suspend fun <T> withEditLock(block: suspend () -> T): T {
+        var decision: DbBackup.Decision? = null
+        while (true) {
+            try {
+                val d = decision
+                return if (d == null) mutex.withLock { block() }
+                else kotlinx.coroutines.withContext(d) { mutex.withLock { block() } }
+            } catch (e: DbBackup.ConsentRequired) {
+                AppLogger.i("FaceIndex", "FACE_LOCK_RELEASED: low-space dialog for ${e.reason}; face processing lock released until the user chooses")
+                val c = DbBackup.askConsent(e.reason, e.message ?: "")
+                AppLogger.i("FaceIndex", "FACE_LOCK_REACQUIRE: user chose $c for ${e.reason}; rerunning the edit under the lock")
+                decision = DbBackup.Decision(e.reason, c)
+            }
+        }
+    }
+
     private suspend fun backupBeforeFaceEdit(reason: String): Long? {
         if (!DbBackup.preEditBackup(context, db, reason)) return null
         val bytes = java.io.File(context.filesDir, DbBackup.BACKUP_DIR).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
@@ -1461,10 +1481,10 @@ class FaceIndex private constructor(private val context: Context) {
      * Selected faces become confirmed anchors of that person and are learned as '아님' for the source.
      * Unselected faces stay and are not learned. Returns null if the backup failed or nothing could be moved.
      */
-    suspend fun splitFacesToNewPerson(sourceId: Long, faceIds: Set<Long>, intoPersonId: Long? = null): SplitCreateResult? = mutex.withLock {
-        val source = dao.getPerson(sourceId) ?: return@withLock null
-        if (source.unsorted == 1 || faceIds.isEmpty()) return@withLock null
-        val backupBytes = backupBeforeFaceEdit("face_split") ?: return@withLock null
+    suspend fun splitFacesToNewPerson(sourceId: Long, faceIds: Set<Long>, intoPersonId: Long? = null): SplitCreateResult? = withEditLock {
+        val source = dao.getPerson(sourceId) ?: return@withEditLock null
+        if (source.unsorted == 1 || faceIds.isEmpty()) return@withEditLock null
+        val backupBytes = backupBeforeFaceEdit("face_split") ?: return@withEditLock null
         val c = clusters()
         val now = System.currentTimeMillis()
         var targetId = -1L
@@ -1500,7 +1520,7 @@ class FaceIndex private constructor(private val context: Context) {
         }
         if (moved == 0) {
             AppLogger.w("FaceIndex", "FACE_SPLIT_CREATE: nothing moved from person $sourceId (${faceIds.size} selected)")
-            return@withLock null
+            return@withEditLock null
         }
         deleteIfEmptyUnnamed(sourceId)
         AppLogger.i("FaceIndex", "FACE_SPLIT_CREATE: person $sourceId -> unnamed person $targetId: moved $moved of ${faceIds.size} selected, confirmed as anchors of $targetId, source '아님' +$learned; unselected faces unchanged and not learned; backup folder $backupBytes bytes")
@@ -1632,25 +1652,46 @@ class FaceIndex private constructor(private val context: Context) {
             }
             AppLogger.i("FaceIndex", "FACE_CLEANUP_PLAN: person $sourceId (${all.size} unconfirmed examined, anchor-based v1.0.27, low and likeRemoved counted independently); proposed=${proposed.size + notIn.size} (low=$lowEq: source anchor score < ${FaceConfig.FACE_AUTO_ASSIGN_SIM}, likeRemoved=$likeRemovedEq: '아님' memory >= source score, memory NOT used for proposals) in ${System.currentTimeMillis() - t0} ms")
         }
-        AppLogger.i("FaceIndex", "FACE_SPLIT_PLAN: person $sourceId -> ${targetId ?: "any other person"}: sourceAnchors=$srcAnchors, targetAnchors=$tgtAnchors, topK=${Limits.FACE_SPLIT_TOP_K}, margin=${Limits.FACE_SPLIT_MARGIN} (NEEDS APPROVAL), proposed=${proposed.size}, notInAnchors=${notIn.size}, ambiguous=${ambiguous.size}, belowGate=$belowGate, needsSourceAnchors=$needsSrc, needsTargetAnchors=$needsTgt, candidatesByMargin=${marginCounts.entries.joinToString(",") { "${it.key}:${it.value}" }}, anchorYears=$yearCounts, missingYears=$missing in ${System.currentTimeMillis() - t0} ms")
+        AppLogger.i("FaceIndex", "FACE_SPLIT_PLAN: person $sourceId -> ${targetId ?: "any other person"}: sourceAnchors=$srcAnchors, targetAnchors=$tgtAnchors, topK=${Limits.FACE_SPLIT_TOP_K}, margin=${Limits.FACE_SPLIT_MARGIN} (approved), proposed=${proposed.size}, notInAnchors=${notIn.size}, ambiguous=${ambiguous.size}, belowGate=$belowGate, needsSourceAnchors=$needsSrc, needsTargetAnchors=$needsTgt, candidatesByMargin=${marginCounts.entries.joinToString(",") { "${it.key}:${it.value}" }}, anchorYears=$yearCounts, missingYears=$missing in ${System.currentTimeMillis() - t0} ms")
         val similarUnnamed = ArrayList<Long>()
         if (targetId != null) {
             val tgtA = anchors.byPerson[targetId] ?: emptyList()
-            val names = dao.getAllPersons().filter { it.unsorted == 0 && it.name.isNullOrBlank() && it.id != sourceId && it.id != targetId }.map { it.id }.toHashSet()
+            val persons = dao.getAllPersons().filter { it.unsorted == 0 }
+            val names = persons.filter { it.name.isNullOrBlank() && it.id != sourceId && it.id != targetId }.map { it.id }.toHashSet()
+            var rejected = 0
             if (tgtA.isNotEmpty() && names.isNotEmpty()) {
-                val groups = dao.getAllFaces().filter { it.personId in names && isEvidence(it) }.groupBy { it.personId }
+                val allFaces = dao.getAllFaces()
+                val groups = allFaces.filter { it.personId in names && isEvidence(it) }.groupBy { it.personId }
+                fun reverseScore(list: List<FloatArray>, other: List<FloatArray>): Float =
+                    if (list.size == 1) other.maxOf { FaceClustering.cosine(list[0], it) }
+                    else list.map { FaceSplitMath.topKMean(it, other) }.average().toFloat()
                 for ((pid, fs) in groups) {
-                    // v1.0.27: fragments without confirmed anchors use their aligned faces, so single-face fragments are found too.
+                    // Fragments without confirmed anchors use their aligned faces, so single-face fragments are found too.
                     val list = anchors.byPerson[pid]?.takeIf { it.isNotEmpty() } ?: fs.map { FaceClustering.fromBytes(it.embedding) }
                     val forward = tgtA.map { FaceSplitMath.topKMean(it, list) }.average().toFloat()
-                    // Reverse: each fragment face against the target's most similar anchors (a target may span several years).
-                    // A single-face fragment is compared with the closest target anchor, so other ages of the target do not hide it.
-                    val reverse = if (list.size == 1) tgtA.maxOf { FaceClustering.cosine(list[0], it) }
-                        else list.map { FaceSplitMath.topKMean(it, tgtA) }.average().toFloat()
-                    if (maxOf(forward, reverse) >= FaceConfig.FACE_CLUSTER_SIM) similarUnnamed.add(pid)
+                    val reverse = reverseScore(list, tgtA)
+                    if (maxOf(forward, reverse) < FaceConfig.FACE_CLUSTER_SIM) continue
+                    var bestOther = Float.NEGATIVE_INFINITY
+                    var bestOtherId: Long? = null
+                    val namedOrSource = persons.filter { !it.name.isNullOrBlank() || it.id == sourceId }.map { it.id }.toHashSet()
+                    for ((oid, oa) in anchors.byPerson) {
+                        // Other unnamed fragments may be pieces of the same child, so only named persons and the source compete here.
+                        if (oid == pid || oid == targetId || oa.isEmpty() || oid !in namedOrSource) continue
+                        val sc = reverseScore(list, oa)
+                        if (sc > bestOther) { bestOther = sc; bestOtherId = oid }
+                    }
+                    // v1.0.28: similar (>= 0.60) in both directions, or similar from the fragment to the target and the target is its most similar person.
+                    val both = forward >= FaceConfig.FACE_CLUSTER_SIM && reverse >= FaceConfig.FACE_CLUSTER_SIM
+                    val topOne = reverse >= FaceConfig.FACE_CLUSTER_SIM && reverse >= bestOther
+                    if (both || topOne) {
+                        similarUnnamed.add(pid)
+                    } else {
+                        rejected++
+                        AppLogger.i("FaceIndex", "FACE_SPLIT_SIMILAR_UNNAMED_SKIP: fragment $pid not suggested for target $targetId (forward=${String.format(java.util.Locale.US, "%.2f", forward)}, reverse=${String.format(java.util.Locale.US, "%.2f", reverse)}, bestOther=${String.format(java.util.Locale.US, "%.2f", bestOther)} person $bestOtherId); rule: >= ${FaceConfig.FACE_CLUSTER_SIM} and target is top-1 among named persons and the source, or >= the same threshold in both directions")
+                    }
                 }
             }
-            if (similarUnnamed.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_SPLIT_SIMILAR_UNNAMED (both directions; single-face fragments use closest target anchor; unanchored fragments use aligned faces): target $targetId looks similar (>= ${FaceConfig.FACE_CLUSTER_SIM}) to unnamed persons $similarUnnamed; suggest merging them first")
+            if (similarUnnamed.isNotEmpty() || rejected > 0) AppLogger.i("FaceIndex", "FACE_SPLIT_SIMILAR_UNNAMED: target $targetId looks similar (>= ${FaceConfig.FACE_CLUSTER_SIM} in both directions, or top-1) to unnamed persons $similarUnnamed; $rejected skipped as inconsistent; suggest merging them first")
         }
         SplitPlan(sourceId, targetId, proposed.sortedByDescending { it.margin }, notIn, ambiguous, srcAnchors, tgtAnchors, yearCounts, unknownYears, missing, needsSrc, needsTgt, reindexRevision, similarUnnamed)
     }
@@ -1662,18 +1703,18 @@ class FaceIndex private constructor(private val context: Context) {
      * (only the faces directly selected in (a) are learned). Unchecked faces stay, with no learning and no confirmation.
      * Returns moved count, -1 stale preview, -2 backup failed.
      */
-    suspend fun applySplitCleanup(plan: SplitPlan, checked: Set<Long>): Int = mutex.withLock {
+    suspend fun applySplitCleanup(plan: SplitPlan, checked: Set<Long>): Int = withEditLock {
         if (plan.revision != reindexRevision) {
             AppLogger.w("FaceIndex", "FACE_PREVIEW_STALE: split cleanup rejected (reindex ran)")
-            return@withLock -1
+            return@withEditLock -1
         }
         val all = plan.proposed + plan.notInAnchors + plan.ambiguous
         val toMove = all.filter { it.faceId in checked && it.destPersonId != null }
         if (toMove.isEmpty()) {
             AppLogger.i("FaceIndex", "FACE_SPLIT_APPLY: person ${plan.sourceId}: nothing checked; nothing moved")
-            return@withLock 0
+            return@withEditLock 0
         }
-        if (backupBeforeFaceEdit(if (plan.isGeneral) "face_cleanup" else "face_split_cleanup") == null) return@withLock -2
+        if (backupBeforeFaceEdit(if (plan.isGeneral) "face_cleanup" else "face_split_cleanup") == null) return@withEditLock -2
         val c = clusters()
         val now = System.currentTimeMillis()
         var moved = 0
@@ -1715,7 +1756,9 @@ class FaceIndex private constructor(private val context: Context) {
         val otherPersonId: Long?,
         val otherLabel: String?,
         val simOther: Float,
-        val warn: Boolean
+        val warn: Boolean,
+        /** v1.0.28: the target person has no confirmed anchors to compare with. */
+        val noTargetAnchors: Boolean = false
     )
 
     private class SavedAnchor(
@@ -1748,9 +1791,7 @@ class FaceIndex private constructor(private val context: Context) {
         fun refs(pid: Long): List<FloatArray> {
             val a = (byPerson[pid] ?: emptyList()).filter { it.id in anchors.anchorIds && !(pid == personId && it.id in faceIds) }
             if (a.isNotEmpty()) return a.map { FaceClustering.fromBytes(it.embedding) }
-            if (pid == personId) {
-                return (byPerson[pid] ?: emptyList()).filter { it.id !in faceIds && isEvidence(it) }.map { FaceClustering.fromBytes(it.embedding) }
-            }
+            // v1.0.28: do not fall back to the target's unconfirmed faces; they may contain other children.
             return emptyList()
         }
         val target = refs(personId)
@@ -1769,11 +1810,25 @@ class FaceIndex private constructor(private val context: Context) {
             val warn = !best.isNaN() && (if (t.isNaN()) best >= FaceConfig.FACE_AUTO_ASSIGN_SIM else best > t)
             val p = bestId?.let { persons[it] }
             val label = p?.let { it.name?.takeIf { n -> n.isNotBlank() } ?: "이름 없음 ${it.id}" }
-            out.add(AnchorCheck(id, t, bestId, label, best, warn))
+            out.add(AnchorCheck(id, t, bestId, label, best, warn, noTargetAnchors = target.isEmpty()))
         }
+        if (target.isEmpty()) AppLogger.w("FaceIndex", "FACE_ANCHOR_NO_TARGET_ANCHORS: person $personId has no other confirmed anchors; unconfirmed faces not used for comparison; warning uses ${others.size} other persons' confirmed anchors where available (>= ${FaceConfig.FACE_AUTO_ASSIGN_SIM})")
         val warned = out.count { it.warn }
         if (warned > 0) AppLogger.w("FaceIndex", "FACE_ANCHOR_SAVE_WARNING: person $personId: $warned of ${out.size} selected faces look more like another person")
         out
+    }
+
+    /** v1.0.28: aligned, unconfirmed faces of a person grouped by capture year, for choosing the first anchors one by one. */
+    suspend fun anchorFacesByYear(personId: Long): List<Pair<Int?, List<FaceEntity>>> = mutex.withLock {
+        val cache = HashMap<String, Int?>()
+        val groups = LinkedHashMap<Int?, MutableList<FaceEntity>>()
+        for (f in dao.getFacesForPerson(personId)) {
+            if (f.confirmed == 1 || !isEvidence(f)) continue
+            groups.getOrPut(yearOf(f.photoUri, cache)) { ArrayList() }.add(f)
+        }
+        val sorted = groups.entries.sortedWith(compareBy<Map.Entry<Int?, MutableList<FaceEntity>>> { it.key == null }.thenBy { it.key ?: 0 })
+        AppLogger.i("FaceIndex", "FACE_ANCHOR_BY_YEAR: person $personId: ${groups.values.sumOf { it.size }} unconfirmed faces in ${groups.size} year groups")
+        sorted.map { it.key to it.value.toList() }
     }
 
     /** Saves the faces the user confirmed on the confirmation screen, as one batch that can be undone. */

@@ -24,28 +24,36 @@ object Limits {
     const val SEARCH_TEXT_REBUILD_BATCH_ROWS = 300
 
     /**
-     * PROPOSAL (new in v1.0.25, NEEDS APPROVAL): face split / anchor-based cleanup. A face is proposed for another person N
+     * APPROVED by user on 2027-01-02 (new in v1.0.25): face split / anchor-based cleanup. A face is proposed for another person N
      * only when its score to N is at least this much higher than its score to the source person. v1.0.26: against other persons, N only needs to be top-1.
      */
     const val FACE_SPLIT_MARGIN = 0.10f
 
-    /** PROPOSAL (new in v1.0.25, NEEDS APPROVAL): score to a person = mean cosine to its K most similar confirmed anchor faces. */
+    /** APPROVED by user on 2027-01-02 (new in v1.0.25): score to a person = mean cosine to its K most similar confirmed anchor faces. */
     const val FACE_SPLIT_TOP_K = 3
 
-    /** PROPOSAL (new in v1.0.25, changed in v1.0.26, NEEDS APPROVAL): rule. N must be the most similar person (top-1) among all other persons, compared with their confirmed anchors. No margin against other persons. */
+    /** APPROVED by user on 2027-01-02 (new in v1.0.25, changed in v1.0.26): rule. N must be the most similar person (top-1) among all other persons, compared with their confirmed anchors. No margin against other persons. */
     const val FACE_SPLIT_BEAT_ALL_RULE = "propose for N only if N is the most similar person (top-1) among all other persons; FACE_SPLIT_MARGIN applies only against the source person (v1.0.26)"
 
-    /** PROPOSAL (new in v1.0.25, NEEDS APPROVAL): rule. Same-photo: a photo that already has any face of N is not proposed; at most one candidate per photo (highest score); the rest go to '애매한 얼굴'. */
+    /** APPROVED by user on 2027-01-02 (new in v1.0.25): rule. Same-photo: a photo that already has any face of N is not proposed; at most one candidate per photo (highest score); the rest go to '애매한 얼굴'. */
     const val FACE_SPLIT_SAME_PHOTO_RULE = "no candidate from a photo that already has a face of N; one candidate per photo (highest score)"
 
-    /** PROPOSAL (new in v1.0.27, NEEDS APPROVAL): number of automatic pre-edit DB backups kept. Older automatic ones are deleted when a new one is made (FACE_DB_BACKUP_ROTATED). Manual, imported, migration and pre-restore backups are never rotated. */
+    /** APPROVED by user on 2027-01-02 (new in v1.0.27): number of automatic pre-edit DB backups kept. Older automatic ones are deleted when a new one is made (FACE_DB_BACKUP_ROTATED). Manual, imported, migration and pre-restore backups are never rotated. */
     const val FACE_EDIT_BACKUP_KEEP = 3
+
+    /** v1.0.28: in addition to the newest FACE_EDIT_BACKUP_KEEP, the first automatic pre-edit backup of each calendar day is kept. Under low space, non-daily backups are deleted first; daily ones only if needed. */
+    const val FACE_EDIT_BACKUP_KEEP_DAILY_FIRST = "keep the first automatic pre-edit backup of each day in addition to FACE_EDIT_BACKUP_KEEP"
+
+    /** PROPOSAL (new in v1.0.28, NEEDS APPROVAL): number of unnamed persons shown in the merge hint before "외 N명". Display only; the user can expand the list (FACE_MERGE_HINT_DISPLAY). */
+    const val FACE_MERGE_HINT_DISPLAY_NAMES = 3
+
+    /** APPROVED by user on 2027-01-02: other v1.0.27 behaviour (low-space deletion of old automatic backups, one-time edit without backup after explicit confirmation, excluding warned faces initially when saving anchors, merge hint). */
 
     /** Diagnostic only (not a rule): margins whose candidate counts are logged on the first split preview. */
     val FACE_SPLIT_MARGIN_LOG_VALUES = listOf(0.05f, 0.10f, 0.15f)
 
     fun lines(): List<String> = listOf(
-        "Pre-edit backups (v1.0.27, NEEDS APPROVAL): keep the most recent FACE_EDIT_BACKUP_KEEP=$FACE_EDIT_BACKUP_KEEP automatic backups; insufficient storage allows an edit only after explicit user confirmation",
+        "Pre-edit backups (v1.0.27, approved 2027-01-02): keep the most recent FACE_EDIT_BACKUP_KEEP=$FACE_EDIT_BACKUP_KEEP automatic backups; also the first automatic backup of each day is kept (v1.0.28); insufficient storage allows an edit only after explicit user confirmation; merge hint shows $FACE_MERGE_HINT_DISPLAY_NAMES names (v1.0.28, NEEDS APPROVAL)",
         "GPS landmark radius: ${LandmarkFinder.LANDMARK_DISTANCE_KM} km, top 10 (approved)",
         "Vision landmark threshold: ${VisionLandmarkClassifier.LANDMARK_CONFIDENCE_THRESHOLD} (approved)",
         "Battery: index only when >= ${BatteryUtils.MIN_BATTERY_PERCENT}% or charging (approved)",
@@ -57,7 +65,7 @@ object Limits {
         "Face reindex matching (v1.0.18, NEEDS APPROVAL): FACE_REINDEX_MATCH_MIN_IOU=$FACE_REINDEX_MATCH_MIN_IOU (IoU-only 1:1 over all faces of the photo since v1.0.19; center-distance fallback removed); unmatched confirmed faces are kept as orphaned (FACE_CONFIRMED_KEPT_UNMATCHED, never deleted, not anchors)",
         "RESULTS_DEBOUNCE_MS: ${ResultListDebounce.RESULTS_DEBOUNCE_MS} ms (provisional, approved in principle)",
         "Viewer zoom (v1.0.14): double-tap ${com.photosearch.ui.ZoomMath.DOUBLE_TAP_SCALE}x, max pinch ${com.photosearch.ui.ZoomMath.MAX_SCALE.toInt()}x; zoomed image decoded at full resolution unless the bitmap would exceed a quarter of the free heap (16-96 MB) - then downsampled, logged ZOOM_IMAGE_CAPPED",
-        "Face split (v1.0.25, NEEDS APPROVAL): FACE_SPLIT_MARGIN=$FACE_SPLIT_MARGIN, FACE_SPLIT_TOP_K=$FACE_SPLIT_TOP_K, rule: $FACE_SPLIT_BEAT_ALL_RULE, rule: $FACE_SPLIT_SAME_PHOTO_RULE",
+        "Face split (v1.0.25, approved 2027-01-02): FACE_SPLIT_MARGIN=$FACE_SPLIT_MARGIN, FACE_SPLIT_TOP_K=$FACE_SPLIT_TOP_K, rule: $FACE_SPLIT_BEAT_ALL_RULE, rule: $FACE_SPLIT_SAME_PHOTO_RULE",
         "searchText rebuild batch (v1.0.22, NEEDS APPROVAL): SEARCH_TEXT_REBUILD_BATCH_ROWS=$SEARCH_TEXT_REBUILD_BATCH_ROWS rows per batch (performance only, logged SEARCH_TEXT_REBUILD_BATCH)",
         "Search (v1.0.18): particle-strip min stem=$MIN_PARTICLE_STEM_LEN (NEEDS APPROVAL), FTS prefix '*' min Korean term len=$MIN_PREFIX_TERM_LEN (NEEDS APPROVAL); Latin terms use word-boundary non-tags FTS + exact JSON tag label match (no substring LIKE); v1.0.20 splits only Latin<->Hangul boundaries, only in the search-only searchText column (original text kept for display; digit<->Hangul and digit<->Latin never split)"
     )

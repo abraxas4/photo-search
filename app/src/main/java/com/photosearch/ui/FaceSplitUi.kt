@@ -24,6 +24,7 @@ import com.photosearch.data.FaceEntity
 import com.photosearch.data.PersonSummary
 import com.photosearch.faces.FaceIndex
 import com.photosearch.utils.AppLogger
+import kotlinx.coroutines.launch
 
 fun mb(bytes: Long): String = String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
 
@@ -164,11 +165,19 @@ fun SplitPreviewScreen(
                 Text("처음에는 모두 선택 해제예요. 체크한 얼굴만 옮겨요. 길게 누르면 크게 봐요.", style = MaterialTheme.typography.bodySmall)
                 if (plan.needsSourceAnchors) Text("$sourceLabel 의 '본인 맞음' 기준 얼굴이 없어요. 확실한 얼굴을 눌러 '본인 맞음'으로 저장한 뒤 다시 해 주세요.", color = MaterialTheme.colorScheme.error)
                 if (plan.needsTargetAnchors) Text("대상 인물에 기준 얼굴이 없어요.", color = MaterialTheme.colorScheme.error)
-                if (plan.similarUnnamed.isNotEmpty()) Text("같은 아이일 수 있는 이름 없는 인물이 있어요: ${plan.similarUnnamed.joinToString(", ") { "이름 없음 $it" }}. 먼저 합칠까요? (얼굴을 꼭 확인하세요)", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                val hintMax = com.photosearch.utils.Limits.FACE_MERGE_HINT_DISPLAY_NAMES
+                var showAllHints by remember(plan) { mutableStateOf(false) }
+                LaunchedEffect(plan) {
+                    if (plan.similarUnnamed.size > hintMax) AppLogger.i("People", "FACE_MERGE_HINT_DISPLAY: " + plan.similarUnnamed.size + " similar unnamed persons; showing first " + hintMax)
+                }
+                if (plan.similarUnnamed.isNotEmpty()) Text("같은 아이일 수도, 닮은 다른 아이일 수도 있는 이름 없는 인물이 있어요: " +
+                    plan.similarUnnamed.take(hintMax).joinToString(", ") { "이름 없음 $it" } +
+                    (if (plan.similarUnnamed.size > hintMax) " 외 ${plan.similarUnnamed.size - hintMax}명" else "") +
+                    ". 먼저 합칠까요? (얼굴을 꼭 확인하세요)", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
 
                 if (plan.similarUnnamed.isNotEmpty() && onMergeFragment != null) {
                     LazyColumn(Modifier.heightIn(max = 132.dp)) {
-                        items(plan.similarUnnamed, key = { "merge-$it" }) { fid ->
+                        items(if (showAllHints) plan.similarUnnamed else plan.similarUnnamed.take(hintMax), key = { "merge-$it" }) { fid ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 destCovers[fid]?.let { FaceThumb(it, vm, 32.dp) }
                                 Text("이름 없음 $fid", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -176,6 +185,10 @@ fun SplitPreviewScreen(
                             }
                         }
                     }
+                    if (plan.similarUnnamed.size > hintMax) TextButton(onClick = {
+                        showAllHints = !showAllHints
+                        AppLogger.i("People", "FACE_MERGE_HINT_DISPLAY: ${plan.similarUnnamed.size} similar unnamed persons; " + if (showAllHints) "showing all" else "showing first $hintMax")
+                    }) { Text(if (showAllHints) "접기" else "나머지 ${plan.similarUnnamed.size - hintMax}명도 보기") }
                 }
                 LazyColumn(Modifier.weight(1f)) {
                     val sections = ArrayList<Triple<String, List<FaceIndex.SplitCandidate>, Boolean>>()
@@ -302,7 +315,9 @@ fun SplitConfirmScreen(sourceLabel: String, faces: List<FaceEntity>, vm: PeopleV
 fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, vm: PeopleViewModel, onBack: () -> Unit, onConfirm: (Set<Long>) -> Unit) {
     var checks by remember(faces) { mutableStateOf<List<FaceIndex.AnchorCheck>?>(null) }
     var excluded by remember(faces) { mutableStateOf(emptySet<Long>()) }
-    LaunchedEffect(faces) {
+    var byYear by remember { mutableStateOf(false) }
+    var recheck by remember { mutableStateOf(0) }
+    LaunchedEffect(faces, recheck) {
         val result = vm.checkAnchorCandidates(personId, faces.map { it.id }.toSet())
         if (result == null) {
             // Could not compare: keep every face visible and mark all as needing attention.
@@ -318,6 +333,12 @@ fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, 
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Text("$label 기준 얼굴로 저장할 얼굴 확인 (${finalIds.size}개)", style = MaterialTheme.typography.titleMedium)
                 Text("이 얼굴들은 모두 $label 본인 얼굴이어야 해요. 다른 아이라면 눌러서 빼세요. 저장한 뒤에도 '최근 기준 저장 취소'나 '기준 해제'로 되돌릴 수 있어요.", style = MaterialTheme.typography.bodySmall)
+                if ((checks ?: emptyList()).any { it.noTargetAnchors }) {
+                    Text("$label 의 확인된 기준 얼굴이 없어 비교할 수 없어요. 먼저 시기별로 확실한 얼굴을 '본인 맞음'으로 저장하세요." +
+                        if ((checks ?: emptyList()).any { it.otherPersonId != null }) " 지금은 다른 인물의 확인된 기준 얼굴과만 비교했어요." else " 다른 인물에도 비교할 확인된 기준 얼굴이 없어요.",
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    OutlinedButton(onClick = { byYear = true }) { Text("연도별로 기준 얼굴 저장하기") }
+                }
                 if (warned.isNotEmpty()) {
                     Text("⚠ 고른 얼굴 중 ${warned.size}개는 $label 보다 다른 인물을 더 닮았어요. 다른 아이를 기준 얼굴로 저장하면 그 아이를 찾기 어려워져요. 이 얼굴은 눌러서 포함해야 저장돼요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -332,7 +353,8 @@ fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, 
                                 FaceThumb(f.id, vm, 104.dp, f)
                             }
                             if (ch?.warn == true) {
-                                Text(if (ch.otherPersonId != null) "⚠ ${ch.otherLabel} 닮음 (${fmt(ch.simOther)}) / $label ${fmt(ch.simTarget)}" else "⚠ 비교하지 못했어요", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                Text(if (ch.otherPersonId != null && ch.noTargetAnchors) "⚠ ${ch.otherLabel} 닮음 (${fmt(ch.simOther)})"
+                                else if (ch.otherPersonId != null) "⚠ ${ch.otherLabel} 닮음 (${fmt(ch.simOther)}) / $label ${fmt(ch.simTarget)}" else "⚠ 비교하지 못했어요", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                                 Text(if (on) "저장에 포함됨" else "눌러서 포함", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                             } else if (!on) Text("뺌", style = MaterialTheme.typography.labelSmall)
                         }
@@ -348,4 +370,64 @@ fun AnchorConfirmScreen(personId: Long, label: String, faces: List<FaceEntity>, 
             }
         }
     }
+    if (byYear) AnchorByYearScreen(personId, label, vm, onClose = { byYear = false; recheck++ })
+}
+
+/** v1.0.28: lets the user pick clearly matching faces per capture year and save them as the first anchors. Nothing starts selected. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun AnchorByYearScreen(personId: Long, label: String, vm: PeopleViewModel, onClose: () -> Unit) {
+    var groups by remember { mutableStateOf<List<Pair<Int?, List<FaceEntity>>>?>(null) }
+    var picked by remember { mutableStateOf(emptySet<Long>()) }
+    var saving by remember { mutableStateOf(false) }
+    var zoom by remember { mutableStateOf<FaceEntity?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(personId) { groups = vm.anchorFacesByYear(personId) }
+    Dialog(onDismissRequest = { if (!saving) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Text("$label: 연도별로 기준 얼굴 저장", style = MaterialTheme.typography.titleMedium)
+                Text("연도마다 $label 가 확실한 사진을 하나씩 고르세요. 다른 아이일 수 있으면 고르지 마세요. 길게 누르면 크게 봐요.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                val g = groups
+                if (g == null) Text("불러오는 중…", Modifier.weight(1f))
+                else LazyColumn(Modifier.weight(1f)) {
+                    for ((year, list) in g) {
+                        item(key = "y-$year") { Text(if (year != null) "${year}년 (${list.size}개)" else "연도 모름 (${list.size}개)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
+                        items(list.chunked(4), key = { row -> "y-$year-${row.first().id}" }) { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (f in row) {
+                                    val on = f.id in picked
+                                    Box(Modifier.weight(1f).padding(2.dp)) {
+                                        Box(Modifier.combinedClickable(
+                                            onClick = { picked = if (on) picked - f.id else picked + f.id },
+                                            onLongClick = { zoom = f }
+                                        )) {
+                                            FaceThumb(f.id, vm, 76.dp, f)
+                                            if (on) Text("본인 맞음", Modifier.align(Alignment.BottomCenter).background(MaterialTheme.colorScheme.primaryContainer), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                    if (g.isEmpty()) item { Text("기준으로 저장할 수 있는 얼굴이 없어요.") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(enabled = !saving, onClick = onClose) { Text("돌아가기") }
+                    Button(enabled = !saving && picked.isNotEmpty(), onClick = {
+                        saving = true
+                        scope.launch {
+                            val n = vm.saveAnchorBatch(personId, picked)
+                            AppLogger.i("People", "FACE_ANCHOR_BY_YEAR_SAVED: person $personId: $n of ${picked.size} faces across years saved as anchors by the user")
+                            saving = false
+                            onClose()
+                        }
+                    }) { Text("고른 ${picked.size}개 본인 맞음으로 저장") }
+                }
+            }
+        }
+    }
+    zoom?.let { f -> FaceZoomDialog(f, vm, sourceLabel = null, onConfirmSource = null, onDismiss = { zoom = null }) }
 }
