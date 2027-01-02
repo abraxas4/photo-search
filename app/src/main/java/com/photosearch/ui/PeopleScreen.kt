@@ -1050,7 +1050,7 @@ fun PersonDetailScreen(
                     if (r == null) notify("옮기지 못했어요 (백업 실패 또는 얼굴 상태 변경). 로그를 확인해 주세요")
                     else {
                         notify("${r.moved}개를 이름 없음 ${r.newPersonId}(으)로 옮겼어요 · 백업 폴더 ${mb(r.backupBytes)}" + if (skippedFaces > 0) " · ${skippedFaces}개는 상태가 바뀌어 옮기지 않았어요" else "")
-                        if (into == null) createdPerson = r.newPersonId
+                        createdPerson = r.newPersonId
                     }
                 }
             },
@@ -1064,7 +1064,12 @@ fun PersonDetailScreen(
             },
             onSaveAnchors = { ids ->
                 selecting = false
-                scope.launch { val n = vm.saveAnchorBatch(person.id, ids); notify("${n}개를 기준 얼굴로 저장했어요") }
+                scope.launch {
+                    val result = vm.saveAnchorBatchWithResult(person.id, ids)
+                    if (result.success) AppLogger.i("People", "FACE_ANCHOR_SELECTION_SAVED: person ${person.id}: ${result.saved} of ${ids.size} saved")
+                    else AppLogger.w("People", "FACE_ANCHOR_SELECTION_SAVE_FAILED: person ${person.id}: saved ${result.saved} of ${ids.size}")
+                    notify(result.message())
+                }
             },
             onAddToExisting = { ids, into ->
                 selecting = false

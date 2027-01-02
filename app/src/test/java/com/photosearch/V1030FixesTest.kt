@@ -225,8 +225,8 @@ class V1030FixesTest {
         assertEquals(listOf(c), h.faceIds)
         val logs = log.readText().lines().filter { it.contains("FACE_ANCHOR_UNDO_UNMAPPED") }
         assertEquals(1, logs.size)
-        assertTrue(logs.single(), logs.single().contains("face " + a + ":"))
-        assertTrue(logs.single(), logs.single().contains("face " + b + ":"))
+        assertTrue(logs.single(), logs.single().contains("later_change=1 faceIds=[" + a + "]"))
+        assertTrue(logs.single(), logs.single().contains("face_missing=1 faceIds=[" + b + "]"))
         fi.anchorSaveHistory(dong)
         assertEquals(1, log.readText().lines().count { it.contains("FACE_ANCHOR_UNDO_UNMAPPED") })
 

@@ -1834,33 +1834,41 @@ class FaceIndex private constructor(private val context: Context) {
     private class UndoMatch(val face: FaceEntity?, val laterReanalysis: List<Long> = emptyList(), val reason: String = "")
 
     /** v1.0.30: reanalysis keeps the face and only appends preservation records; those are not user changes. */
+    private class UnmappedUndo(val batchId: Long, val faceId: Long, val reason: String)
+
+    private fun logUnmappedUndo(personId: Long, where: String, items: List<UnmappedUndo>) {
+        if (items.isEmpty()) return
+        val summary = items.groupBy { it.reason }.entries.joinToString(", ") { (reason, list) ->
+            "$reason=${list.size} faceIds=${list.map { it.faceId }}"
+        }
+        AppLogger.w("FaceIndex", "FACE_ANCHOR_UNDO_UNMAPPED: person $personId $where: ${items.size} undo entries cannot be mapped; batchIds=${items.map { it.batchId }.distinct()}; $summary")
+    }
+
     private suspend fun resolveUndo(s: SavedAnchor): UndoMatch {
-        val f = dao.getFace(s.faceId) ?: return UndoMatch(null, reason = "face no longer exists in photo " + s.photoUri)
-        if (f.photoUri != s.photoUri) return UndoMatch(null, reason = "face belongs to another photo")
-        if (f.personId != s.personId) return UndoMatch(null, reason = "face moved to person " + f.personId)
+        val f = dao.getFace(s.faceId) ?: return UndoMatch(null, reason = "face_missing")
+        if (f.photoUri != s.photoUri) return UndoMatch(null, reason = "photo_changed")
+        if (f.personId != s.personId) return UndoMatch(null, reason = "person_changed")
         val original = dao.getAssignmentsForFace(f.id).firstOrNull { it.id == s.assignmentId }
-        if (original == null) return UndoMatch(null, reason = "original save assignment ${s.assignmentId} missing")
+        if (original == null) return UndoMatch(null, reason = "original_assignment_missing")
         val later = dao.getAssignmentsForFace(f.id).filter { it.id > s.assignmentId }.sortedBy { it.id }
         val changed = later.firstOrNull {
             it.path !in reanalysisPaths || it.personId != s.personId || (it.photoUri.isNotEmpty() && it.photoUri != s.photoUri)
         }
-        if (changed != null) return UndoMatch(null, reason = "later assignment ${changed.id} (${changed.path}) changed the face")
+        if (changed != null) return UndoMatch(null, reason = "later_change")
         return UndoMatch(f, later.map { it.id })
     }
 
-    private suspend fun undoableFaces(b: AnchorBatch, personId: Long): List<Long> {
+    private suspend fun undoableFaces(b: AnchorBatch, personId: Long, unmapped: MutableList<UnmappedUndo>): List<Long> {
         val out = ArrayList<Long>()
-        val unmapped = ArrayList<String>()
         for (s in b.faces) {
             if (s.personId != personId) continue
             val m = resolveUndo(s)
             if (m.face != null) out.add(m.face.id)
             else {
-                val msg = "batch ${b.id} face ${s.faceId}: ${m.reason}"
-                if (undoMapLogSeen.add(msg)) unmapped.add(msg)
+                val key = "${b.id}:${s.faceId}:${m.reason}"
+                if (undoMapLogSeen.add(key)) unmapped.add(UnmappedUndo(b.id, s.faceId, m.reason))
             }
         }
-        if (unmapped.isNotEmpty()) AppLogger.w("FaceIndex", "FACE_ANCHOR_UNDO_UNMAPPED: person $personId: ${unmapped.size} undo entries cannot be mapped; ${unmapped.joinToString("; ")}")
         return out
     }
 
@@ -1954,28 +1962,37 @@ class FaceIndex private constructor(private val context: Context) {
     /** Recent anchor saves for [personId] that still have faces which can be undone, newest first. */
     suspend fun anchorSaveHistory(personId: Long): List<AnchorBatchInfo> = mutex.withLock {
         val out = ArrayList<AnchorBatchInfo>()
+        val unmapped = ArrayList<UnmappedUndo>()
         for (b in loadAnchorHistory()) {
-            val ids = undoableFaces(b, personId)
+            val ids = undoableFaces(b, personId, unmapped)
             if (ids.isNotEmpty()) out.add(AnchorBatchInfo(b.id, b.savedAt, ids, b.faces.size))
         }
+        logUnmappedUndo(personId, "history", unmapped)
         out
     }
 
     /** Faces of the most recent undoable batch for [personId]. */
     suspend fun lastAnchorBatch(personId: Long): List<Long> = mutex.withLock {
+        val unmapped = ArrayList<UnmappedUndo>()
+        var result = emptyList<Long>()
         for (b in loadAnchorHistory()) {
-            val ids = undoableFaces(b, personId)
-            if (ids.isNotEmpty()) return@withLock ids
+            val ids = undoableFaces(b, personId, unmapped)
+            if (ids.isNotEmpty()) { result = ids; break }
         }
-        emptyList()
+        logUnmappedUndo(personId, "last", unmapped)
+        result
     }
 
     suspend fun undoLastAnchorBatch(personId: Long): Int = mutex.withLock {
         val history = loadAnchorHistory()
-        val b = history.firstOrNull { it.faces.any { s -> s.personId == personId } && undoableFaces(it, personId).isNotEmpty() }
+        val unmapped = ArrayList<UnmappedUndo>()
+        val b = history.firstOrNull { it.faces.any { s -> s.personId == personId } && undoableFaces(it, personId, unmapped).isNotEmpty() }
             ?: history.firstOrNull { it.faces.any { s -> s.personId == personId } }
-            ?: return@withLock 0
-        undoBatchLocked(history, b, personId)
+            ?: run {
+                logUnmappedUndo(personId, "last", unmapped)
+                return@withLock 0
+            }
+        undoBatchLocked(history, b, personId, unmapped)
     }
 
     suspend fun undoAnchorBatch(personId: Long, batchId: Long): Int = mutex.withLock {
@@ -1985,19 +2002,19 @@ class FaceIndex private constructor(private val context: Context) {
     }
 
     /** Restores the faces of one batch to their state before saving. Faces stay with the same person; nothing is learned as '아님'. */
-    private suspend fun undoBatchLocked(history: List<AnchorBatch>, b: AnchorBatch, personId: Long): Int {
+    private suspend fun undoBatchLocked(history: List<AnchorBatch>, b: AnchorBatch, personId: Long, scanned: List<UnmappedUndo> = emptyList()): Int {
         var n = 0
         var skipped = 0
         val retained = ArrayList<SavedAnchor>()
         val newer = history.takeWhile { it.id != b.id }
         runInTransaction {
-            val unmapped = ArrayList<String>()
+            val unmapped = ArrayList<UnmappedUndo>(scanned.filter { it.batchId != b.id })
             for (s in b.faces) {
                 val m = resolveUndo(s)
                 val f = m.face
                 if (f == null) {
                     skipped++
-                    unmapped.add("face ${s.faceId}: ${m.reason}")
+                    unmapped.add(UnmappedUndo(b.id, s.faceId, m.reason))
                     val current = dao.getFace(s.faceId)
                     // A later save of the same face is still in history: keep this record so it can be undone after that later save.
                     if (current != null && current.personId == s.personId && current.photoUri == s.photoUri &&
@@ -2014,7 +2031,7 @@ class FaceIndex private constructor(private val context: Context) {
                 }
                 n++
             }
-            if (unmapped.isNotEmpty()) AppLogger.w("FaceIndex", "FACE_ANCHOR_UNDO_UNMAPPED: undo batch ${b.id}: ${unmapped.size} entries skipped; ${unmapped.joinToString("; ")}")
+            logUnmappedUndo(personId, "undo batch ${b.id}", unmapped)
         }
         clustering = null
         storeAnchorHistory(history.flatMap { h ->

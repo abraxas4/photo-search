@@ -515,6 +515,10 @@ fun AnchorByYearScreen(personId: Long, label: String, vm: PeopleViewModel, onClo
             },
             allowYearScreen = false,
             onConfirm = { finalIds ->
+                // Keep confirmation-screen exclusions even if saving fails and the user retries.
+                val dropped = picked - finalIds
+                picked = restoreSelectionAfterConfirmation(picked, dropped, "year-anchor-save-confirm")
+                backNotice = if (dropped.isNotEmpty()) "확인 화면에서 뺀 얼굴 ${dropped.size}개는 선택을 해제했어요. 다시 넣으려면 직접 눌러 선택하세요." else null
                 saving = true
                 confirming = null
                 scope.launch {
