@@ -27,7 +27,7 @@ object DbBackup {
     sealed class BackupResult {
         object NotNeeded : BackupResult()
         data class Success(val file: File, val userVersion: Int, val faceCount: Int) : BackupResult()
-        data class Failed(val reason: String) : BackupResult()
+        data class Failed(val reason: String, val noSpace: Boolean = false) : BackupResult()
     }
 
     /**
@@ -115,6 +115,7 @@ object DbBackup {
         sourceFile: File?,
         reason: String
     ): BackupResult {
+        var partial: File? = null
         return try {
             val userVersion = sdb.query("PRAGMA user_version").use { c ->
                 if (c.moveToFirst()) c.getInt(0) else 0
@@ -124,6 +125,7 @@ object DbBackup {
             }
             val faceCount = countFacesSupport(sdb)
             val dest = prepareDestFile(context, reason)
+            partial = dest
             var usedFallback = false
             try {
                 sdb.execSQL("VACUUM INTO " + sqlQuote(dest.absolutePath))
@@ -138,8 +140,14 @@ object DbBackup {
             verifyAndFinalize(dest, userVersion, faceCount, reason, usedFallback)
         } catch (e: Exception) {
             val msg = "open DB backup failed ($reason): ${e.javaClass.simpleName}: ${e.message}"
+            partial?.let { p ->
+                if (p.exists()) {
+                    if (p.delete()) AppLogger.w("DbBackup", "FACE_DB_BACKUP_PARTIAL_DELETED: removed incomplete backup ${p.name}")
+                    else AppLogger.e("DbBackup", "FACE_DB_BACKUP_PARTIAL_DELETE_FAILED: ${p.name}")
+                }
+            }
             AppLogger.e("DbBackup", "FACE_DB_BACKUP_FAILED: $msg", e)
-            BackupResult.Failed(msg)
+            BackupResult.Failed(msg, noSpace = isNoSpaceError(e))
         }
     }
 
@@ -220,6 +228,144 @@ object DbBackup {
         return dir.listFiles { f -> f.isFile && f.name.endsWith(".db") }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
+    }
+
+
+    private val PRE_EDIT = Regex("^photo_search_(face_remove|face_split|face_cleanup|face_split_cleanup|reclassify|face_fragment_merge)_\\d{8}_\\d{6}_\\d{3}\\.db$")
+    private val editBackupLock = Any()
+
+    /** Free bytes available for backups. Replaceable in tests. */
+    @Volatile var freeSpaceProvider: (File) -> Long = { it.usableSpace }
+
+    fun isPreEditBackup(f: File): Boolean = PRE_EDIT.matches(f.name)
+
+    private fun preEditBackups(context: Context): List<File> =
+        listBackups(context).filter { isPreEditBackup(it) }
+            .sortedWith(compareByDescending<File> { it.name.takeLast(22) }.thenByDescending { it.lastModified() })
+
+    private fun isNoSpaceError(e: Throwable): Boolean {
+        var c: Throwable? = e
+        while (c != null) {
+            if (c is android.database.sqlite.SQLiteFullException) return true
+            val m = (c.message ?: "").lowercase(Locale.US)
+            if (m.contains("sqlite_full") || m.contains("database or disk is full") || m.contains("no space left") || m.contains("enospc")) return true
+            c = c.cause
+        }
+        return false
+    }
+
+    private fun deleteBackupFiles(f: File): Boolean {
+        val ok = !f.exists() || f.delete()
+        if (ok) for (suffix in listOf("-wal", "-shm", "-journal")) File(f.path + suffix).delete()
+        return ok
+    }
+
+    private fun rotatePreEdit(context: Context, keep: Int, newest: File? = null) {
+        val all = preEditBackups(context)
+        val ordered = if (newest != null) listOf(newest) + all.filter { it.name != newest.name } else all
+        for (f in ordered.drop(keep)) {
+            val size = f.length()
+            if (deleteBackupFiles(f)) AppLogger.i("DbBackup", "FACE_DB_BACKUP_ROTATED: deleted old pre-edit backup ${f.name} ($size bytes); keeping $keep (FACE_EDIT_BACKUP_KEEP=${Limits.FACE_EDIT_BACKUP_KEEP}, NEEDS APPROVAL)")
+            else AppLogger.e("DbBackup", "FACE_DB_BACKUP_ROTATE_FAILED: could not delete ${f.name}")
+        }
+    }
+
+    enum class Consent { PROCEED_WITHOUT_BACKUP, RETRY, CANCEL }
+    class ConsentRequest(val reason: String, val message: String) {
+        val answer = kotlinx.coroutines.CompletableDeferred<Consent>()
+    }
+    val consentRequest = kotlinx.coroutines.flow.MutableStateFlow<ConsentRequest?>(null)
+    @Volatile var consentUiAvailable: Boolean = false
+
+    private fun requiredBackupBytes(context: Context, db: PhotoDatabase): Long {
+        return try {
+            val sdb = db.openHelper.writableDatabase
+            fun q(p: String): Long = sdb.query("PRAGMA $p").use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+            maxOf(0L, q("page_count") - q("freelist_count")) * q("page_size")
+        } catch (e: Exception) {
+            context.getDatabasePath(DB_NAME).length()
+        }
+    }
+
+    /** v1.0.27: automatic pre-edit backup. Only these automatic backups rotate; manual, imported, migration and restore backups stay. */
+    private fun makePreEditBackup(context: Context, db: PhotoDatabase, reason: String): BackupResult = synchronized(editBackupLock) {
+        rotatePreEdit(context, Limits.FACE_EDIT_BACKUP_KEEP)
+        val dir = File(context.filesDir, BACKUP_DIR).apply { mkdirs() }
+        val need = requiredBackupBytes(context, db)
+        var free = freeSpaceProvider(dir)
+        while (free < need) {
+            val all = preEditBackups(context)
+            if (all.size <= 1) break
+            val oldest = all.last()
+            val size = oldest.length()
+            if (!deleteBackupFiles(oldest)) {
+                AppLogger.e("DbBackup", "FACE_DB_BACKUP_ROTATE_FAILED: could not delete ${oldest.name} to free space")
+                break
+            }
+            AppLogger.w("DbBackup", "FACE_DB_BACKUP_ROTATED: low space before $reason (free=$free, need=$need); deleted oldest pre-edit backup ${oldest.name} ($size bytes); newest pre-edit backup kept")
+            free = freeSpaceProvider(dir)
+        }
+        if (free < need) {
+            val msg = "not enough storage for backup before $reason: need $need bytes, free $free bytes"
+            AppLogger.e("DbBackup", "FACE_DB_BACKUP_NO_SPACE: $msg")
+            return@synchronized BackupResult.Failed(msg, noSpace = true)
+        }
+        val res = backupOpenDatabase(context, db, reason)
+        if (res is BackupResult.Success) rotatePreEdit(context, Limits.FACE_EDIT_BACKUP_KEEP, res.file)
+        res
+    }
+
+    /**
+     * Returns true when the edit may proceed: a backup was made, or storage was insufficient and the user explicitly
+     * chose to continue without a backup for this one edit.
+     */
+    suspend fun preEditBackup(context: Context, db: PhotoDatabase, reason: String): Boolean {
+        while (true) {
+            val res = makePreEditBackup(context, db, reason)
+            if (res !is BackupResult.Failed) return true
+            if (!res.noSpace || !consentUiAvailable) {
+                AppLogger.e("FaceIndex", "FACE_DB_BACKUP_ABORT: $reason aborted because DB backup failed: ${res.reason}")
+                return false
+            }
+            val req = ConsentRequest(reason, res.reason)
+            consentRequest.value = req
+            val decision = try {
+                req.answer.await()
+            } finally {
+                consentRequest.compareAndSet(req, null)
+            }
+            when (decision) {
+                Consent.PROCEED_WITHOUT_BACKUP -> {
+                    AppLogger.w("FaceIndex", "FACE_DB_BACKUP_SKIPPED_BY_USER: $reason proceeds without a new backup because storage is insufficient and the user explicitly confirmed (${res.reason})")
+                    return true
+                }
+                Consent.RETRY -> AppLogger.i("FaceIndex", "FACE_DB_BACKUP_RETRY: user retries the backup before $reason")
+                Consent.CANCEL -> {
+                    AppLogger.i("FaceIndex", "FACE_DB_BACKUP_ABORT: $reason aborted; storage insufficient and the user did not confirm continuing without backup")
+                    return false
+                }
+            }
+        }
+    }
+
+    /** Manual deletion from the in-app backup list. Only files directly inside the backup folder can be deleted. */
+    fun deleteBackup(context: Context, file: File): Boolean {
+        if (restoreMutex.isLocked) {
+            AppLogger.w("DbBackup", "FACE_DB_BACKUP_DELETE_REFUSED: restore in progress; ${file.name} not deleted")
+            return false
+        }
+        return synchronized(editBackupLock) {
+            val dir = File(context.filesDir, BACKUP_DIR).canonicalFile
+            if (file.canonicalFile.parentFile != dir || !file.name.endsWith(".db")) {
+                AppLogger.e("DbBackup", "FACE_DB_BACKUP_DELETE_REFUSED: ${file.name} is not a backup file")
+                return@synchronized false
+            }
+            val size = file.length()
+            val ok = deleteBackupFiles(file)
+            if (ok) AppLogger.i("DbBackup", "FACE_DB_BACKUP_DELETED: user deleted ${file.name} ($size bytes)")
+            else AppLogger.e("DbBackup", "FACE_DB_BACKUP_DELETE_FAILED: could not delete ${file.name}")
+            ok
+        }
     }
 
     /** Current DB schema version (Room). Backups with a higher user_version cannot be opened by this app. */

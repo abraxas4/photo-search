@@ -31,6 +31,12 @@ interface FaceDao {
     @Query("SELECT f.id AS id, f.personId AS personId, f.embedding AS embedding, f.confirmed AS confirmed, f.aligned AS aligned, f.orphaned AS orphaned, COALESCE(p.indexGen, 0) AS photoGen FROM faces f LEFT JOIN photos p ON p.contentUri = f.photoUri")
     suspend fun getAllFaceEmbeddings(): List<FaceEmbeddingRow>
 
+    @Query("UPDATE faces SET confirmed = :confirmed, orphaned = :orphaned WHERE id = :faceId")
+    suspend fun setConfirmedAndOrphaned(faceId: Long, confirmed: Int, orphaned: Int)
+
+    @Query("DELETE FROM face_assignments WHERE id = :id")
+    suspend fun deleteAssignment(id: Long)
+
     @Query("UPDATE faces SET confirmed = 1 WHERE id = :faceId")
     suspend fun setConfirmed(faceId: Long)
 

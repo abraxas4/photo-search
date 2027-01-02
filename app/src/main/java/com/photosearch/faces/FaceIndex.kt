@@ -99,6 +99,7 @@ class FaceIndex private constructor(private val context: Context) {
     private val db get() = PhotoDatabase.getInstance(context)
 
     fun resetCacheNow() {
+        anchorPrefs().edit().remove("last").apply()
         clustering = null
         inCache.clear()
         cacheGen = -1
@@ -650,7 +651,9 @@ class FaceIndex private constructor(private val context: Context) {
         val targetPersonId: Long,
         val targetName: String,
         val candidates: List<MergeCandidate>,
-        val revision: Long = 0L
+        val revision: Long = 0L,
+        /** v1.0.27: set when merging one unnamed fragment into another person; confirmed faces keep their confirmed state. */
+        val fragmentPersonId: Long? = null
     ) {
         val photoCount: Int get() = candidates.map { it.photoUri }.distinct().size
     }
@@ -719,6 +722,10 @@ class FaceIndex private constructor(private val context: Context) {
             AppLogger.w("FaceIndex", "FACE_PREVIEW_STALE: merge preview rejected (target person ${plan.targetPersonId} no longer exists)")
             return@withLock -1
         }
+        if (plan.fragmentPersonId != null) {
+            if (plan.candidates.none { it.faceId in confirmedFaceIds }) return@withLock 0
+            if (backupBeforeFaceEdit("face_fragment_merge") == null) return@withLock -2
+        }
         val c = clusters()
         val now = System.currentTimeMillis()
         val uris = HashSet<String>()
@@ -729,7 +736,7 @@ class FaceIndex private constructor(private val context: Context) {
         for (cand in plan.candidates) {
             if (cand.faceId !in confirmedFaceIds) continue
             val f = dao.getFace(cand.faceId)
-            if (f == null || f.personId != cand.clusterId || f.confirmed == 1) {
+            if (f == null || f.personId != cand.clusterId || (f.confirmed == 1 && plan.fragmentPersonId == null)) {
                 staleSkipped++
                 continue
             }
@@ -762,6 +769,26 @@ class FaceIndex private constructor(private val context: Context) {
                 "(${plan.candidates.size - merged} unchecked, staleSkipped=$staleSkipped) in ${uris.size} photos"
         )
         merged
+    }
+
+    /** v1.0.27: existing merge preview for one similar unnamed fragment -> [targetId]. Includes confirmed faces of the fragment. */
+    suspend fun planFragmentMerge(fragmentId: Long, targetId: Long): MergePreviewPlan? = mutex.withLock {
+        val target = dao.getPerson(targetId) ?: return@withLock null
+        val frag = dao.getPerson(fragmentId) ?: return@withLock null
+        if (fragmentId == targetId || target.unsorted == 1 || frag.unsorted == 1 || !frag.name.isNullOrBlank()) {
+            AppLogger.w("FaceIndex", "FACE_FRAGMENT_MERGE_REFUSED: fragment $fragmentId -> target $targetId")
+            return@withLock null
+        }
+        val anchors = anchorSets()
+        val a = anchors.byPerson[targetId]?.takeIf { it.isNotEmpty() }
+            ?: dao.getFacesForPerson(targetId).filter { isEvidence(it) }.map { FaceClustering.fromBytes(it.embedding) }
+        val candidates = dao.getFacesForPerson(fragmentId).map { f ->
+            val sim = FaceSplitMath.topKMean(FaceClustering.fromBytes(f.embedding), a)
+            MergeCandidate(f.id, fragmentId, f.photoUri, if (sim.isNaN()) 0f else sim, null, null)
+        }.sortedBy { it.sim }
+        val name = target.name?.takeIf { it.isNotBlank() } ?: "이름 없음 $targetId"
+        AppLogger.i("FaceIndex", "FACE_FRAGMENT_MERGE_PREVIEW: unnamed fragment $fragmentId -> $targetId: ${candidates.size} faces")
+        MergePreviewPlan(targetId, name, candidates, revision = reindexRevision, fragmentPersonId = fragmentId)
     }
 
     /** One face (and the faces that look more like the target) to move. */
@@ -1073,7 +1100,9 @@ class FaceIndex private constructor(private val context: Context) {
         val deferredMovesNoAnchor: Int = 0,
         val deferredNoAnchorNames: List<String> = emptyList(),
         /** v1.0.20: confirmed faces from older versions (legacy_confirmed) not used as anchors until re-confirmed. */
-        val legacyAnchorsExcluded: Int = 0
+        val legacyAnchorsExcluded: Int = 0,
+        /** v1.0.27: moves not proposed because the destination remembers the face as '아님'. */
+        val vetoedByReject: Int = 0
     )
 
     /**
@@ -1139,7 +1168,6 @@ class FaceIndex private constructor(private val context: Context) {
         val sharedCount = sharedAnchors.byPerson.values.sumOf { it.size }
         if (sharedCount != anchorsCount) AppLogger.w("FaceIndex", "FACE_ANCHOR_RULE_MISMATCH: reclassify anchors=$anchorsCount, shared anchorSets=$sharedCount")
         else AppLogger.i("FaceIndex", "FACE_ANCHOR_RULE_SHARED: reclassify uses the same anchor rule as split cleanup (anchors=$anchorsCount, unnamed anchored persons=${anchoredNamedIds.count { personMap[it]?.name.isNullOrBlank() }})")
-        AppLogger.i("FaceIndex", "FACE_RECLASSIFY_REJECTS_IGNORED: '아님' memory of $rejectPersonsIgnored persons not used to decide reclassify proposals (confirmed anchors only); $vetoedByReject moves vetoed because the destination remembers the face as '아님'; unnamed persons without anchors not counted as people without anchors ($skippedNoAnchorUnnamed)")
         val deferredIds = dao.getDeferredMoveFaceIds().toHashSet()
         val changes = ArrayList<ReclassifyChange>()
         var kept = 0
@@ -1198,6 +1226,7 @@ class FaceIndex private constructor(private val context: Context) {
             }
         }
         changes.sortBy { it.sim }
+        AppLogger.i("FaceIndex", "FACE_RECLASSIFY_REJECTS_IGNORED: '아님' memory of $rejectPersonsIgnored persons not used to decide reclassify proposals (confirmed anchors only); $vetoedByReject moves vetoed because the destination remembers the face as '아님'; unnamed persons without anchors not counted as people without anchors ($skippedNoAnchorUnnamed)")
         AppLogger.i(
             "FaceIndex",
             "FACE_RECLASSIFY_PREVIEW: anchors=$anchorsCount (${anchoredNamedIds.size} people, skippedNoAnchor=$skippedNoAnchor), " +
@@ -1214,7 +1243,8 @@ class FaceIndex private constructor(private val context: Context) {
             deferredMovesTotal = deferredTotal,
             deferredMovesNoAnchor = deferredNoAnchor,
             deferredNoAnchorNames = deferredNoAnchorNames.toList(),
-            legacyAnchorsExcluded = legacyExcludedTotal
+            legacyAnchorsExcluded = legacyExcludedTotal,
+            vetoedByReject = vetoedByReject
         )
     }
 
@@ -1230,11 +1260,7 @@ class FaceIndex private constructor(private val context: Context) {
         }
         val toApply = plan.changes.filter { it.faceId in acceptedFaceIds }
         if (toApply.isEmpty()) return@withLock 0
-        val backupRes = DbBackup.backupOpenDatabase(context, db, "reclassify")
-        if (backupRes is DbBackup.BackupResult.Failed) {
-            AppLogger.e("FaceIndex", "FACE_DB_BACKUP_ABORT: reclassify aborted because DB backup failed: ${backupRes.reason}")
-            return@withLock -2
-        }
+        if (!DbBackup.preEditBackup(context, db, "reclassify")) return@withLock -2
         val now = System.currentTimeMillis()
         val uris = HashSet<String>()
         val touched = HashSet<Long>()
@@ -1419,13 +1445,9 @@ class FaceIndex private constructor(private val context: Context) {
     }
 
     private suspend fun backupBeforeFaceEdit(reason: String): Long? {
-        val res = DbBackup.backupOpenDatabase(context, db, reason)
-        if (res is DbBackup.BackupResult.Failed) {
-            AppLogger.e("FaceIndex", "FACE_DB_BACKUP_ABORT: $reason aborted because DB backup failed: ${res.reason}")
-            return null
-        }
+        if (!DbBackup.preEditBackup(context, db, reason)) return null
         val bytes = java.io.File(context.filesDir, DbBackup.BACKUP_DIR).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
-        AppLogger.i("FaceIndex", "FACE_EDIT_BACKUP: backup before $reason done (${res.javaClass.simpleName}); backup folder total $bytes bytes")
+        AppLogger.i("FaceIndex", "FACE_EDIT_BACKUP: backup step before $reason done; backup folder total $bytes bytes")
         return bytes
     }
 
@@ -1606,22 +1628,29 @@ class FaceIndex private constructor(private val context: Context) {
                 val a = FaceSplitMath.topKMean(e, srcA)
                 val r = rej.sim(e)
                 if (a < FaceConfig.FACE_AUTO_ASSIGN_SIM) lowEq++
-                else if (!r.isNaN() && r >= a) likeRemovedEq++
+                if (!r.isNaN() && r >= a) likeRemovedEq++   // v1.0.27: counted independently of low
             }
-            AppLogger.i("FaceIndex", "FACE_CLEANUP_PLAN: person $sourceId (${all.size} unconfirmed examined, anchor-based v1.0.26); proposed=${proposed.size + notIn.size} (low=$lowEq: source anchor score < ${FaceConfig.FACE_AUTO_ASSIGN_SIM}, likeRemoved=$likeRemovedEq: '아님' memory >= source score, memory NOT used for proposals) in ${System.currentTimeMillis() - t0} ms")
+            AppLogger.i("FaceIndex", "FACE_CLEANUP_PLAN: person $sourceId (${all.size} unconfirmed examined, anchor-based v1.0.27, low and likeRemoved counted independently); proposed=${proposed.size + notIn.size} (low=$lowEq: source anchor score < ${FaceConfig.FACE_AUTO_ASSIGN_SIM}, likeRemoved=$likeRemovedEq: '아님' memory >= source score, memory NOT used for proposals) in ${System.currentTimeMillis() - t0} ms")
         }
         AppLogger.i("FaceIndex", "FACE_SPLIT_PLAN: person $sourceId -> ${targetId ?: "any other person"}: sourceAnchors=$srcAnchors, targetAnchors=$tgtAnchors, topK=${Limits.FACE_SPLIT_TOP_K}, margin=${Limits.FACE_SPLIT_MARGIN} (NEEDS APPROVAL), proposed=${proposed.size}, notInAnchors=${notIn.size}, ambiguous=${ambiguous.size}, belowGate=$belowGate, needsSourceAnchors=$needsSrc, needsTargetAnchors=$needsTgt, candidatesByMargin=${marginCounts.entries.joinToString(",") { "${it.key}:${it.value}" }}, anchorYears=$yearCounts, missingYears=$missing in ${System.currentTimeMillis() - t0} ms")
         val similarUnnamed = ArrayList<Long>()
         if (targetId != null) {
             val tgtA = anchors.byPerson[targetId] ?: emptyList()
-            val names = dao.getAllPersons().associateBy { it.id }
-            for ((pid, list) in anchors.byPerson) {
-                if (pid == sourceId || pid == targetId || list.isEmpty() || tgtA.isEmpty()) continue
-                if (!names[pid]?.name.isNullOrBlank()) continue
-                val sim = tgtA.map { FaceSplitMath.topKMean(it, list) }.average().toFloat()
-                if (sim >= FaceConfig.FACE_CLUSTER_SIM) similarUnnamed.add(pid)
+            val names = dao.getAllPersons().filter { it.unsorted == 0 && it.name.isNullOrBlank() && it.id != sourceId && it.id != targetId }.map { it.id }.toHashSet()
+            if (tgtA.isNotEmpty() && names.isNotEmpty()) {
+                val groups = dao.getAllFaces().filter { it.personId in names && isEvidence(it) }.groupBy { it.personId }
+                for ((pid, fs) in groups) {
+                    // v1.0.27: fragments without confirmed anchors use their aligned faces, so single-face fragments are found too.
+                    val list = anchors.byPerson[pid]?.takeIf { it.isNotEmpty() } ?: fs.map { FaceClustering.fromBytes(it.embedding) }
+                    val forward = tgtA.map { FaceSplitMath.topKMean(it, list) }.average().toFloat()
+                    // Reverse: each fragment face against the target's most similar anchors (a target may span several years).
+                    // A single-face fragment is compared with the closest target anchor, so other ages of the target do not hide it.
+                    val reverse = if (list.size == 1) tgtA.maxOf { FaceClustering.cosine(list[0], it) }
+                        else list.map { FaceSplitMath.topKMean(it, tgtA) }.average().toFloat()
+                    if (maxOf(forward, reverse) >= FaceConfig.FACE_CLUSTER_SIM) similarUnnamed.add(pid)
+                }
             }
-            if (similarUnnamed.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_SPLIT_SIMILAR_UNNAMED: target $targetId looks similar (>= ${FaceConfig.FACE_CLUSTER_SIM}) to unnamed persons $similarUnnamed; suggest merging them first")
+            if (similarUnnamed.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_SPLIT_SIMILAR_UNNAMED (both directions; single-face fragments use closest target anchor; unanchored fragments use aligned faces): target $targetId looks similar (>= ${FaceConfig.FACE_CLUSTER_SIM}) to unnamed persons $similarUnnamed; suggest merging them first")
         }
         SplitPlan(sourceId, targetId, proposed.sortedByDescending { it.margin }, notIn, ambiguous, srcAnchors, tgtAnchors, yearCounts, unknownYears, missing, needsSrc, needsTgt, reindexRevision, similarUnnamed)
     }
@@ -1675,6 +1704,154 @@ class FaceIndex private constructor(private val context: Context) {
         for (id in faceIds) { confirmFace(id); n++ }
         AppLogger.i("FaceIndex", "FACE_SPLIT_ANCHORS_SAVED: $n faces confirmed as anchors by the user")
         return n
+    }
+
+
+    // ======================= v1.0.27: confirm anchor saves, undo last batch, release anchors =======================
+
+    data class AnchorCheck(
+        val faceId: Long,
+        val simTarget: Float,
+        val otherPersonId: Long?,
+        val otherLabel: String?,
+        val simOther: Float,
+        val warn: Boolean
+    )
+
+    private class SavedAnchor(
+        val faceId: Long, val personId: Long, val photoUri: String,
+        val prevConfirmed: Int, val prevOrphaned: Int, val assignmentId: Long
+    )
+
+    private fun anchorPrefs() = context.getSharedPreferences("anchor_undo", Context.MODE_PRIVATE)
+
+    private fun loadLastAnchorBatch(): List<SavedAnchor> {
+        val raw = anchorPrefs().getString("last", null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                SavedAnchor(o.getLong("f"), o.getLong("p"), o.getString("u"), o.getInt("c"), o.getInt("o"), o.getLong("a"))
+            }
+        } catch (e: Exception) {
+            AppLogger.e("FaceIndex", "FACE_ANCHOR_UNDO_READ_FAILED: saved undo record unreadable", e)
+            emptyList()
+        }
+    }
+
+    /** v1.0.27: compares each selected face with the target person's other anchors and with every other person. */
+    suspend fun checkAnchorCandidates(personId: Long, faceIds: Set<Long>): List<AnchorCheck> = mutex.withLock {
+        val anchors = anchorSets()
+        val all = dao.getAllFaces()
+        val persons = dao.getAllPersons().filter { it.unsorted == 0 }.associateBy { it.id }
+        val byPerson = all.groupBy { it.personId }
+        fun refs(pid: Long): List<FloatArray> {
+            val a = (byPerson[pid] ?: emptyList()).filter { it.id in anchors.anchorIds && !(pid == personId && it.id in faceIds) }
+            if (a.isNotEmpty()) return a.map { FaceClustering.fromBytes(it.embedding) }
+            if (pid == personId) {
+                return (byPerson[pid] ?: emptyList()).filter { it.id !in faceIds && isEvidence(it) }.map { FaceClustering.fromBytes(it.embedding) }
+            }
+            return emptyList()
+        }
+        val target = refs(personId)
+        val others = persons.keys.filter { it != personId }.mapNotNull { pid -> anchors.byPerson[pid]?.let { pid to it } }
+        val out = ArrayList<AnchorCheck>()
+        for (id in faceIds) {
+            val f = dao.getFace(id) ?: continue
+            val e = FaceClustering.fromBytes(f.embedding)
+            val t = FaceSplitMath.topKMean(e, target)
+            var best = Float.NaN
+            var bestId: Long? = null
+            for ((pid, list) in others) {
+                val s = FaceSplitMath.topKMean(e, list)
+                if (best.isNaN() || s > best) { best = s; bestId = pid }
+            }
+            val warn = !best.isNaN() && (if (t.isNaN()) best >= FaceConfig.FACE_AUTO_ASSIGN_SIM else best > t)
+            val p = bestId?.let { persons[it] }
+            val label = p?.let { it.name?.takeIf { n -> n.isNotBlank() } ?: "이름 없음 ${it.id}" }
+            out.add(AnchorCheck(id, t, bestId, label, best, warn))
+        }
+        val warned = out.count { it.warn }
+        if (warned > 0) AppLogger.w("FaceIndex", "FACE_ANCHOR_SAVE_WARNING: person $personId: $warned of ${out.size} selected faces look more like another person")
+        out
+    }
+
+    /** Saves the faces the user confirmed on the confirmation screen, as one batch that can be undone. */
+    suspend fun saveAnchorBatch(personId: Long, faceIds: Set<Long>): Int = mutex.withLock {
+        val person = dao.getPerson(personId) ?: return@withLock 0
+        if (person.unsorted == 1) return@withLock 0
+        val c = clusters()
+        val saved = ArrayList<SavedAnchor>()
+        runInTransaction {
+            for (id in faceIds) {
+                val f = dao.getFace(id)
+                if (f == null || f.personId != personId) {
+                    AppLogger.w("FaceIndex", "FACE_ANCHOR_SAVE_STALE: face $id is no longer on person $personId; not saved")
+                    continue
+                }
+                dao.setConfirmed(id)
+                if (f.orphaned == 1) dao.clearFaceOrphaned(id)
+                if (f.aligned == 1 && inCache.add(f.id)) c.add(f.personId, FaceClustering.fromBytes(f.embedding))
+                recordAssignmentForFace(f, f.personId, source = "manual", path = "MANUAL_CONFIRM")
+                val a = dao.getLatestAssignmentForFace(id)!!
+                saved.add(SavedAnchor(id, personId, f.photoUri, f.confirmed, f.orphaned, a.id))
+            }
+        }
+        if (saved.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            for (s in saved) arr.put(org.json.JSONObject().put("f", s.faceId).put("p", s.personId).put("u", s.photoUri).put("c", s.prevConfirmed).put("o", s.prevOrphaned).put("a", s.assignmentId))
+            anchorPrefs().edit().putString("last", arr.toString()).commit()
+        }
+        AppLogger.i("FaceIndex", "FACE_SPLIT_ANCHORS_SAVED: ${saved.size} faces confirmed as anchors of person $personId by the user after confirmation screen")
+        saved.size
+    }
+
+    /** Faces of the last saved batch for [personId] that can still be undone. */
+    suspend fun lastAnchorBatch(personId: Long): List<Long> = mutex.withLock {
+        val out = ArrayList<Long>()
+        for (s in loadLastAnchorBatch()) {
+            if (s.personId != personId) continue
+            val f = dao.getFace(s.faceId) ?: continue
+            if (f.personId == s.personId && f.photoUri == s.photoUri && dao.getLatestAssignmentForFace(f.id)?.id == s.assignmentId) out.add(f.id)
+        }
+        out
+    }
+
+    /** Restores the faces of the last batch to their state before saving. Faces stay with the same person; nothing is learned as '아님'. */
+    suspend fun undoLastAnchorBatch(personId: Long): Int = mutex.withLock {
+        val batch = loadLastAnchorBatch()
+        if (batch.none { it.personId == personId }) return@withLock 0
+        var n = 0
+        var skipped = 0
+        runInTransaction {
+            for (s in batch) {
+                val f = dao.getFace(s.faceId)
+                if (f == null || f.personId != s.personId || f.photoUri != s.photoUri || dao.getLatestAssignmentForFace(f.id)?.id != s.assignmentId) {
+                    skipped++
+                    continue
+                }
+                dao.setConfirmedAndOrphaned(f.id, s.prevConfirmed, s.prevOrphaned)
+                dao.deleteAssignment(s.assignmentId)
+                n++
+            }
+        }
+        clustering = null
+        anchorPrefs().edit().remove("last").commit()
+        AppLogger.i("FaceIndex", "FACE_ANCHOR_UNDO: person $personId: $n faces restored to their state before the last anchor save, $skipped stale faces skipped; faces stayed on the same person, learned '아님' +0")
+        n
+    }
+
+    /** Per-face "기준 해제": the face stays with its person but is no longer a confirmed anchor. */
+    suspend fun releaseAnchor(faceId: Long): Boolean = mutex.withLock {
+        val f = dao.getFace(faceId) ?: return@withLock false
+        if (f.confirmed != 1) return@withLock false
+        runInTransaction {
+            dao.setConfirmedAndOrphaned(f.id, 0, f.orphaned)
+            recordAssignmentForFace(f, f.personId, source = "manual", path = "ANCHOR_RELEASED")
+        }
+        clustering = null
+        AppLogger.i("FaceIndex", "FACE_ANCHOR_RELEASED: face $faceId of person ${f.personId} is no longer an anchor; stays on the same person, learned '아님' +0")
+        true
     }
 
     /** Select screen order: faces from photos where this person has 2+ faces first (likely a wrong face), then the rest. */

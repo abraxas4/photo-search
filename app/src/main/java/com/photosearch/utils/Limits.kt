@@ -25,23 +25,27 @@ object Limits {
 
     /**
      * PROPOSAL (new in v1.0.25, NEEDS APPROVAL): face split / anchor-based cleanup. A face is proposed for another person N
-     * only when its score to N is at least this much higher than its score to the source person (and to every other person).
+     * only when its score to N is at least this much higher than its score to the source person. v1.0.26: against other persons, N only needs to be top-1.
      */
     const val FACE_SPLIT_MARGIN = 0.10f
 
     /** PROPOSAL (new in v1.0.25, NEEDS APPROVAL): score to a person = mean cosine to its K most similar confirmed anchor faces. */
     const val FACE_SPLIT_TOP_K = 3
 
-    /** PROPOSAL (new in v1.0.25, NEEDS APPROVAL): rule. N must beat ALL other persons' confirmed anchors by FACE_SPLIT_MARGIN, not only the source. */
+    /** PROPOSAL (new in v1.0.25, changed in v1.0.26, NEEDS APPROVAL): rule. N must be the most similar person (top-1) among all other persons, compared with their confirmed anchors. No margin against other persons. */
     const val FACE_SPLIT_BEAT_ALL_RULE = "propose for N only if N is the most similar person (top-1) among all other persons; FACE_SPLIT_MARGIN applies only against the source person (v1.0.26)"
 
     /** PROPOSAL (new in v1.0.25, NEEDS APPROVAL): rule. Same-photo: a photo that already has any face of N is not proposed; at most one candidate per photo (highest score); the rest go to '애매한 얼굴'. */
     const val FACE_SPLIT_SAME_PHOTO_RULE = "no candidate from a photo that already has a face of N; one candidate per photo (highest score)"
 
+    /** PROPOSAL (new in v1.0.27, NEEDS APPROVAL): number of automatic pre-edit DB backups kept. Older automatic ones are deleted when a new one is made (FACE_DB_BACKUP_ROTATED). Manual, imported, migration and pre-restore backups are never rotated. */
+    const val FACE_EDIT_BACKUP_KEEP = 3
+
     /** Diagnostic only (not a rule): margins whose candidate counts are logged on the first split preview. */
     val FACE_SPLIT_MARGIN_LOG_VALUES = listOf(0.05f, 0.10f, 0.15f)
 
     fun lines(): List<String> = listOf(
+        "Pre-edit backups (v1.0.27, NEEDS APPROVAL): keep the most recent FACE_EDIT_BACKUP_KEEP=$FACE_EDIT_BACKUP_KEEP automatic backups; insufficient storage allows an edit only after explicit user confirmation",
         "GPS landmark radius: ${LandmarkFinder.LANDMARK_DISTANCE_KM} km, top 10 (approved)",
         "Vision landmark threshold: ${VisionLandmarkClassifier.LANDMARK_CONFIDENCE_THRESHOLD} (approved)",
         "Battery: index only when >= ${BatteryUtils.MIN_BATTERY_PERCENT}% or charging (approved)",

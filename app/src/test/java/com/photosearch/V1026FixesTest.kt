@@ -183,7 +183,7 @@ class V1026FixesTest {
     @Test
     fun anchorSaveShownForNamedPersonsAndAmbiguousHasNoCheckAll() {
         val ui = src("ui/FaceSplitUi.kt")
-        assertTrue(ui.contains("TextButton(enabled = selected.isNotEmpty(), onClick = { onSaveAnchors(selected) }) { Text(\"기준 얼굴로 저장\") }"))
+        assertTrue(ui.contains("TextButton(enabled = selected.isNotEmpty(), onClick = { confirmAnchors = selected }) { Text(\"기준 얼굴로 저장\") }"))
         assertFalse(ui.contains("if (person.name.isNullOrBlank()) TextButton(enabled = selected.isNotEmpty(), onClick = { onSaveAnchors(selected) })"))
         assertTrue(ui.contains("if (allowAll) TextButton(onClick = {"))
         assertTrue(ui.contains("sections.add(Triple(\"애매한 얼굴\", plan.ambiguous, false))"))
@@ -203,7 +203,7 @@ class V1026FixesTest {
     @Test
     fun generalCheckWritesCleanupPlanCauseLog() {
         val fi = src("faces/FaceIndex.kt")
-        assertTrue(fi.contains("FACE_CLEANUP_PLAN: person \$sourceId (\${all.size} unconfirmed examined, anchor-based v1.0.26)"))
+        assertTrue(fi.contains("FACE_CLEANUP_PLAN: person \$sourceId (\${all.size} unconfirmed examined, anchor-based v1.0.27, low and likeRemoved counted independently)"))
         assertTrue(fi.contains("FACE_REMOVE_CHECKED_ONLY"))
         assertTrue(fi.contains("FACE_RECLASSIFY_REJECTS_IGNORED"))
     }
