@@ -103,7 +103,7 @@ class V1034FixesTest {
         val sp = fi.planSimilarSplit(dong, last.opId)!!
         assertEquals(first.createdPersonIds.single(), sp.candidates.first { it.faceId == nearFirst }.destPersonId)
         assertEquals(last.createdPersonIds.single(), sp.candidates.first { it.faceId == nearLast }.destPersonId)
-        assertFalse(sp.candidates.any { it.faceId == nearNamed && it.destPersonId == named.createdPersonIds.single() })
+        assertTrue(sp.candidates.any { it.faceId == nearNamed && it.destPersonId == named.createdPersonIds.single() })
         assertFalse(sp.candidates.any { it.destPersonId == gone.createdPersonIds.single() })
         assertEquals(1, fi.applySimilarSplit(sp, setOf(nearFirst), sp.prechecked))
         assertEquals(first.createdPersonIds.single(), db.faceDao().getFace(nearFirst)!!.personId)
@@ -174,13 +174,13 @@ class V1034FixesTest {
         val uiAccess = com.photosearch.ui.V1034UiAccess
         assertEquals(previous, uiAccess.initial(plan, previous, emptySet(), emptySet()).first)
         val re = uiAccess.initial(plan, previous, emptySet(), setOf(a, warned))
-        assertEquals(setOf(b), re.first)
-        assertTrue(warned in re.second)
+        assertEquals(setOf(b, warned), re.first)
+        assertFalse(warned in re.second)
         val included = setOf(a, b, c, warned) - re.first
         val r = fi.applyMultiSplit(dong, plan.groups.map { it.faceIds }, included, re.second.intersect(included))!!
-        assertEquals(3, r.moved)
+        assertEquals(2, r.moved)
         assertNotEquals(dong, db.faceDao().getFace(a)!!.personId)
-        assertNotEquals(dong, db.faceDao().getFace(warned)!!.personId)
+        assertEquals(dong, db.faceDao().getFace(warned)!!.personId)
         assertEquals(dong, db.faceDao().getFace(b)!!.personId)
 
         val ui = java.io.File("src/main/java/com/photosearch/ui/FaceSplitUi.kt").readText()

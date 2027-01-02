@@ -53,6 +53,8 @@ fun FaceSelectScreen(
     var multiExcluded by remember { mutableStateOf<Set<Long>?>(null) }
     var multiExplicit by remember { mutableStateOf(emptySet<Long>()) }
     var multiReselected by remember { mutableStateOf(emptySet<Long>()) }
+    var multiReasons by remember { mutableStateOf(emptyMap<Long, String>()) }
+    var multiWarned by remember { mutableStateOf(emptySet<Long>()) }
     var confirmAnchors by remember { mutableStateOf<Set<Long>?>(null) }
     val selectScope = rememberCoroutineScope()
     var selectionNotice by remember(person.id) { mutableStateOf<String?>(null) }
@@ -79,6 +81,7 @@ fun FaceSelectScreen(
                 else LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(list, key = { it.id }) { f ->
                         val on = f.id in selected
+                        Column {
                         Box(
                             Modifier.combinedClickable(
                                 onClick = {
@@ -88,7 +91,8 @@ fun FaceSelectScreen(
                                         val prev = multiExcluded
                                         if (prev != null && f.id in prev) {
                                             multiReselected = multiReselected + f.id
-                                            AppLogger.i("People", "FACE_MULTI_SPLIT_RESELECTED: face ${f.id} was excluded on the confirmation screen and reselected; it will be included on the confirmation screen")
+                                            if (f.id in multiWarned) AppLogger.i("People", "FACE_MULTI_SPLIT_WARNED_KEPT_EXCLUDED: source ${person.id} face ${f.id} reselected on the selection screen; ${multiReasons[f.id]}; remains excluded until the user taps '포함' on the confirmation screen")
+                                            else AppLogger.i("People", "FACE_MULTI_SPLIT_RESELECTED: face ${f.id} was excluded on the confirmation screen and reselected; it will be included on the confirmation screen")
                                         }
                                     }
                                 },
@@ -97,6 +101,17 @@ fun FaceSelectScreen(
                         ) {
                             FaceThumb(f.id, vm, 76.dp, f)
                             if (on) Text("✓", Modifier.align(Alignment.TopEnd).background(MaterialTheme.colorScheme.primaryContainer), color = MaterialTheme.colorScheme.primary)
+                        }
+                        val reason = multiReasons[f.id]
+                        if (reason != null && (!on || f.id in multiWarned)) {
+                            val warned = f.id in multiWarned
+                            Text(
+                                (if (on) "⚠ " else "선택 해제: ") + reason + (if (on && warned) " · 확인 화면에서 '포함'을 눌러야 포함돼요" else ""),
+                                color = if (warned) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.width(76.dp).background(if (warned) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer).padding(2.dp)
+                            )
+                        }
                         }
                     }
                 }
@@ -129,6 +144,10 @@ fun FaceSelectScreen(
             initialExcluded = multiExcluded,
             initialExplicit = multiExplicit,
             reselected = multiReselected,
+            onBackDetails = { reasons, warned ->
+                multiReasons = reasons
+                multiWarned = warned
+            },
             onBack = { excluded, detached, explicit ->
                 multiDetached = detached
                 multiExplicit = explicit
@@ -598,12 +617,29 @@ fun subjectParticle(name: String): String {
     return "가"
 }
 
-/** Initial confirmation state. Faces the user reselected on the selection screen are included, including warned ones, because the user explicitly selected them again. */
+/** Faces the user excluded manually and then reselected are included again. Faces that may be the source person stay excluded until the user taps '포함' for that face on the confirmation screen. */
 fun FaceIndex.MultiSplitPlan.initialExclusions(previousExcluded: Set<Long>?, previousExplicit: Set<Long>, reselected: Set<Long>): Pair<Set<Long>, Set<Long>> {
-    val re = reselected.intersect(selected.toSet())
+    val re = reselected.intersect(selected.toSet()) - defaultExcluded
     val base = if (previousExcluded == null) defaultExcluded else previousExcluded + (defaultExcluded - previousExplicit)
-    return (base - re) to (previousExplicit + re.intersect(defaultExcluded))
+    val keptWarned = reselected.intersect(selected.toSet()).intersect(defaultExcluded).intersect(base)
+    return (base - re) to (previousExplicit - keptWarned)
 }
+
+fun multiRiskReason(risk: FaceIndex.MultiFaceRisk, sourceLabel: String): String {
+    val reasons = ArrayList<String>()
+    if (risk.confirmedAnchor) reasons.add("이전에 ${sourceLabel}로 확인한 얼굴")
+    val limit = com.photosearch.utils.Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM
+    if (!risk.simSource.isNaN() && risk.simSource >= limit) {
+        reasons.add("${sourceLabel}와 닮음 (유사도 ${String.format(java.util.Locale.US, "%.2f", risk.simSource)})")
+    }
+    return if (reasons.isEmpty()) "${sourceLabel}일 수 있음" else reasons.joinToString(" · ")
+}
+
+fun FaceIndex.MultiSplitPlan.exclusionReasons(excluded: Set<Long>, sourceLabel: String): Map<Long, String> =
+    excluded.intersect(selected.toSet()).associateWith { id ->
+        val risk = risks.firstOrNull { it.faceId == id }
+        if (risk?.warn == true) multiRiskReason(risk, sourceLabel) else "확인 화면에서 직접 뺌"
+    }
 
 @OptIn(ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -616,6 +652,7 @@ fun MultiSplitConfirmScreen(
     initialExcluded: Set<Long>? = null,
     initialExplicit: Set<Long> = emptySet(),
     reselected: Set<Long> = emptySet(),
+    onBackDetails: (reasons: Map<Long, String>, warned: Set<Long>) -> Unit = { _, _ -> },
     onBack: (excluded: Set<Long>, detached: Set<Long>, explicit: Set<Long>) -> Unit,
     onApplied: (FaceIndex.MultiSplitResult) -> Unit
 ) {
@@ -651,15 +688,45 @@ fun MultiSplitConfirmScreen(
             val initial = next.initialExclusions(excluded, explicit, reselected)
             excluded = initial.first
             explicit = initial.second
+            for (id in next.defaultExcluded) {
+                if (id in initial.first) {
+                    val risk = next.risks.first { it.faceId == id }
+                    AppLogger.i("People", "FACE_MULTI_SPLIT_WARNED_KEPT_EXCLUDED: source $sourcePersonId face $id: ${multiRiskReason(risk, sourceLabel)}; reselected=${id in reselected}; remains excluded until the user taps '포함' on the confirmation screen")
+                }
+            }
             initialPlanDone = true
         }
         planning = false
     }
     val p = plan
+    fun includeWarned(id: Long) {
+        val current = plan ?: return
+        if (busy || planning) {
+            AppLogger.i("People", "FACE_MULTI_SPLIT_INCLUDE_IGNORED: source $sourcePersonId face $id: confirmation screen is busy")
+            return
+        }
+        val risk = current.risks.firstOrNull { it.faceId == id } ?: return
+        excluded = (excluded ?: emptySet()) - id
+        explicit = explicit + id
+        AppLogger.i("People", "FACE_MULTI_SPLIT_WARNED_INCLUDED: source $sourcePersonId face $id: user explicitly tapped '포함' on the confirmation screen; ${multiRiskReason(risk, sourceLabel)}")
+    }
+    fun leaveConfirmation(e: Set<Long>, d: Set<Long>, explicitNow: Set<Long>) {
+        val current = plan
+        if (current != null) {
+            val reasons = current.exclusionReasons(e, sourceLabel)
+            onBackDetails(reasons, e.intersect(current.defaultExcluded))
+            for ((id, reason) in reasons) {
+                AppLogger.i("People", "FACE_MULTI_SPLIT_SELECTION_REASON: source $sourcePersonId face $id: deselected on the selection screen; $reason")
+            }
+        } else {
+            onBackDetails(emptyMap(), emptySet())
+        }
+        onBack(e, d, explicitNow)
+    }
     val ex = excluded ?: emptySet()
     val included = (p?.selected ?: emptyList()).filter { it !in ex }.toSet()
     val canMove = !busy && !planning && p != null && !p.noSourceAnchors && included.isNotEmpty()
-    Dialog(onDismissRequest = { if (!busy) onBack(ex, detached, explicit) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = { if (!busy) leaveConfirmation(ex, detached, explicit) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Text("${sourceLabel}${subjectParticle(sourceLabel)} 아닌 얼굴 확인 (${included.size}개 옮김)", style = MaterialTheme.typography.titleMedium)
@@ -670,7 +737,7 @@ fun MultiSplitConfirmScreen(
                         Text("묶는 중… ${(progress * 100).toInt()}%")
                         TextButton(onClick = {
                             AppLogger.i("People", "FACE_MULTI_SPLIT_CLUSTER_CANCELLED: user cancelled grouping on the confirmation screen")
-                            onBack(ex, detached, explicit)
+                            leaveConfirmation(ex, detached, explicit)
                         }) { Text("취소") }
                     }
                 }
@@ -679,7 +746,7 @@ fun MultiSplitConfirmScreen(
                     Text("⚠ ${sourceLabel}의 '본인 맞음' 기준 얼굴이 없어서 옮길 수 없어요. 먼저 시기별로 ${sourceLabel}의 확실한 얼굴을 기준 얼굴로 저장한 뒤 다시 해 주세요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
                 if (p != null && p.defaultExcluded.isNotEmpty()) {
-                    Text("⚠ 고른 얼굴 중 ${p.defaultExcluded.size}개는 ${sourceLabel}일 수 있어요(기준 얼굴과 많이 닮았거나 예전에 확인한 얼굴). 처음에는 빼 두었어요. 정말 ${sourceLabel}가 아니라면 그 얼굴을 눌러 포함하세요. 직접 포함한 경우에만 '아님'으로 기억해요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    Text("⚠ 고른 얼굴 중 ${p.defaultExcluded.size}개는 ${sourceLabel}일 수 있어요(기준 얼굴과 많이 닮았거나 예전에 확인한 얼굴). 처음에는 빼 두었어요. 정말 ${sourceLabel}가 아니라면 그 얼굴 아래의 '포함' 버튼을 누르세요. 직접 포함한 경우에만 '아님'으로 기억해요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
                 Spacer(Modifier.height(6.dp))
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -690,11 +757,15 @@ fun MultiSplitConfirmScreen(
                             val g = multi[gi]
                             GroupBlock(g, gi + 1, sourceLabel, p, ex, detached, vm, youngConfirmed,
                                 onToggle = { id ->
-                                    val nowExcluded = id in ex
-                                    excluded = if (nowExcluded) ex - id else ex + id
-                                    if (nowExcluded && id in p.defaultExcluded) explicit = explicit + id
-                                    if (!nowExcluded) explicit = explicit - id
+                                    val nowExcluded = id in (excluded ?: emptySet())
+                                    if (nowExcluded && id in p.defaultExcluded) {
+                                        AppLogger.i("People", "FACE_MULTI_SPLIT_WARNED_KEPT_EXCLUDED: source $sourcePersonId face $id: tapping the photo does not include a warned face; use its '포함' button")
+                                    } else {
+                                        excluded = if (nowExcluded) (excluded ?: emptySet()) - id else (excluded ?: emptySet()) + id
+                                        if (!nowExcluded) explicit = explicit - id
+                                    }
                                 },
+                                onIncludeWarned = { includeWarned(it) },
                                     onDetach = { id ->
                                 val shown = plan
                                 if (!planning && !busy && shown != null) {
@@ -713,11 +784,15 @@ fun MultiSplitConfirmScreen(
                             val g = singles[si]
                             GroupBlock(g, null, sourceLabel, p, ex, detached, vm, youngConfirmed,
                                 onToggle = { id ->
-                                    val nowExcluded = id in ex
-                                    excluded = if (nowExcluded) ex - id else ex + id
-                                    if (nowExcluded && id in p.defaultExcluded) explicit = explicit + id
-                                    if (!nowExcluded) explicit = explicit - id
+                                    val nowExcluded = id in (excluded ?: emptySet())
+                                    if (nowExcluded && id in p.defaultExcluded) {
+                                        AppLogger.i("People", "FACE_MULTI_SPLIT_WARNED_KEPT_EXCLUDED: source $sourcePersonId face $id: tapping the photo does not include a warned face; use its '포함' button")
+                                    } else {
+                                        excluded = if (nowExcluded) (excluded ?: emptySet()) - id else (excluded ?: emptySet()) + id
+                                        if (!nowExcluded) explicit = explicit - id
+                                    }
                                 },
+                                onIncludeWarned = { includeWarned(it) },
                                 onDetach = null,
                                 onZoom = { id -> zoom = FaceEntity(id = id, photoUri = "", boxLeft = 0f, boxTop = 0f, boxRight = 0f, boxBottom = 0f, embedding = ByteArray(0), personId = 0, createdAt = 0) },
                                 onYoungConfirm = { ids -> youngConfirmed = if (ids.any { it in youngConfirmed }) youngConfirmed - ids else youngConfirmed + ids }
@@ -728,16 +803,21 @@ fun MultiSplitConfirmScreen(
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 for (id in p.unsorted) {
                                     val on = id !in ex
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    val risk = p.risks.firstOrNull { it.faceId == id }
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(if (risk?.warn == true) 112.dp else 84.dp)) {
                                         Box(Modifier.combinedClickable(
                                             onClick = {
-                                                excluded = if (on) ex + id else ex - id
-                                                if (!on && id in p.defaultExcluded) explicit = explicit + id
-                                                if (on) explicit = explicit - id
+                                                if (!on && risk?.warn == true) {
+                                                    AppLogger.i("People", "FACE_MULTI_SPLIT_WARNED_KEPT_EXCLUDED: source $sourcePersonId face $id: tapping the photo does not include a warned face; use its '포함' button")
+                                                } else {
+                                                    excluded = if (on) ex + id else ex - id
+                                                    if (on) explicit = explicit - id
+                                                }
                                             },
                                             onLongClick = { zoom = FaceEntity(id = id, photoUri = "", boxLeft = 0f, boxTop = 0f, boxRight = 0f, boxBottom = 0f, embedding = ByteArray(0), personId = 0, createdAt = 0) }
                                         ).alpha(if (on) 1f else 0.35f)) { FaceThumb(id, vm, 72.dp) }
-                                        if (!on) Text("뺌", style = MaterialTheme.typography.labelSmall)
+                                        if (risk?.warn == true) WarnedFaceChoice(risk, sourceLabel, on, { includeWarned(id) })
+                                        else if (!on) Text("뺌", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -745,7 +825,7 @@ fun MultiSplitConfirmScreen(
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(enabled = !busy, onClick = { onBack(ex, detached, explicit) }) { Text("다시 고르기") }
+                    TextButton(enabled = !busy, onClick = { leaveConfirmation(ex, detached, explicit) }) { Text("다시 고르기") }
                     Button(enabled = canMove, onClick = {
                         val cur = p ?: return@Button
                         busy = true
@@ -782,6 +862,7 @@ private fun GroupBlock(
     vm: PeopleViewModel,
     youngConfirmed: Set<Long>,
     onToggle: (Long) -> Unit,
+    onIncludeWarned: (Long) -> Unit,
     onDetach: ((Long) -> Unit)?,
     onZoom: (Long) -> Unit,
     onYoungConfirm: (Set<Long>) -> Unit
@@ -801,11 +882,11 @@ private fun GroupBlock(
             for (id in g.faceIds) {
                 val on = id !in excluded
                 val risk = plan.risks.firstOrNull { it.faceId == id }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(84.dp)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(if (risk?.warn == true) 112.dp else 84.dp)) {
                     Box(Modifier.combinedClickable(onClick = { onToggle(id) }, onLongClick = { onZoom(id) }).alpha(if (on) 1f else 0.35f)) {
                         FaceThumb(id, vm, 72.dp)
                     }
-                    if (risk?.warn == true) Text(if (on) "${sourceLabel}일 수 있음 · 포함됨" else "${sourceLabel}일 수 있음 · 눌러서 포함", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                    if (risk?.warn == true) WarnedFaceChoice(risk, sourceLabel, on, { onIncludeWarned(id) })
                     else if (!on) Text("뺌", style = MaterialTheme.typography.labelSmall)
                     if (onDetach != null && g.faceIds.size > 1) TextButton(onClick = { onDetach(id) }) { Text("떼기") }
                     if (id in detached) Text("떼어 냄", style = MaterialTheme.typography.labelSmall)
@@ -813,6 +894,16 @@ private fun GroupBlock(
             }
         }
     }
+}
+
+@Composable
+private fun WarnedFaceChoice(risk: FaceIndex.MultiFaceRisk, sourceLabel: String, included: Boolean, onInclude: () -> Unit) {
+    Text(
+        "⚠ ${multiRiskReason(risk, sourceLabel)}" + if (included) " · 포함됨" else "",
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.labelSmall
+    )
+    if (!included) OutlinedButton(onClick = onInclude, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)) { Text("포함") }
 }
 
 @OptIn(ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -843,7 +934,7 @@ fun SimilarSplitScreen(
                         item(key = "dest-$dest") {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
                                 covers[dest]?.let { FaceThumb(it, vm, 48.dp) }
-                                Text("이름 없음 $dest 묶음 (${list.size}개)", style = MaterialTheme.typography.titleSmall)
+                                Text((plan.destinationNames[dest] ?: "이름 없음 $dest") + " 묶음 (${list.size}개)", style = MaterialTheme.typography.titleSmall)
                             }
                         }
                         items(list, key = { it.faceId }) { x ->

@@ -2128,7 +2128,8 @@ class FaceIndex private constructor(private val context: Context) {
         val candidates: List<SimilarCandidate>,
         val ambiguous: List<SimilarCandidate>,
         val blockedNoAnchors: Boolean,
-        val revision: Long
+        val revision: Long,
+        val destinationNames: Map<Long, String> = emptyMap()
     ) {
         val prechecked: Set<Long> get() = candidates.filter { it.precheck }.map { it.faceId }.toSet()
     }
@@ -2543,11 +2544,12 @@ class FaceIndex private constructor(private val context: Context) {
             for (p in other.persons) {
                 if (!p.created || !seenCreated.add(p.personId)) continue
                 val person = dao.getPerson(p.personId) ?: continue
-                if (person.unsorted == 0 && person.name.isNullOrBlank() && person.id != sourceId) earlier.add(p)
+                if (person.unsorted == 0 && person.id != sourceId && (person.name.isNullOrBlank() || anchors.byPerson[person.id].isNullOrEmpty())) earlier.add(p)
             }
         }
         val created = currentCreated + earlier
-        AppLogger.i("FaceIndex", "FACE_SIMILAR_SPLIT_REFERENCES: person $sourceId op $moveOpId: current split persons=${currentCreated.size}, earlier split unnamed persons=${earlier.size}")
+        val namedWithoutAnchors = earlier.count { p -> !dao.getPerson(p.personId)?.name.isNullOrBlank() }
+        AppLogger.i("FaceIndex", "FACE_SIMILAR_SPLIT_REFERENCES: person $sourceId op $moveOpId: current split persons=${currentCreated.size}, earlier split persons=${earlier.size}, earlier named without saved anchors=$namedWithoutAnchors (compared using their faces)")
         val destIds = created.map { it.personId }.toHashSet()
         val refs = HashMap<Long, List<FloatArray>>()
         val sizes = HashMap<Long, Int>()
@@ -2623,7 +2625,12 @@ class FaceIndex private constructor(private val context: Context) {
             }
         }
         AppLogger.i("FaceIndex", "FACE_SIMILAR_SPLIT_PLAN: person $sourceId op $moveOpId: examined=$examined, candidates=${kept.size}, prechecked=${kept.count { it.precheck }}, ambiguous=$samePhoto, belowGate=$belowGate, marginSkip=$marginSkip, notTop1=$notTop, margin=${Limits.FACE_SPLIT_MARGIN}, precheckMargin=${Limits.FACE_SPLIT_PRECHECK_MARGIN}, minCluster=${Limits.FACE_SPLIT_PRECHECK_MIN_CLUSTER}, nearby>=${Limits.FACE_SPLIT_PRECHECK_MIN_NEARBY_ANCHORS} within +/-${Limits.FACE_SPLIT_PRECHECK_NEARBY_YEARS}y")
-        return SimilarSplitPlan(sourceId, moveOpId, kept.sortedByDescending { it.margin }, ambiguous, false, reindexRevision)
+        val destinationNames = HashMap<Long, String>()
+        for (dest in (kept + ambiguous).map { it.destPersonId }.toSet()) {
+            val name = dao.getPerson(dest)?.name?.takeIf { it.isNotBlank() }
+            if (name != null) destinationNames[dest] = name
+        }
+        return SimilarSplitPlan(sourceId, moveOpId, kept.sortedByDescending { it.margin }, ambiguous, false, reindexRevision, destinationNames)
     }
 
     /** Candidate remaining faces of the source that look like one of the groups created by [moveOpId]. */
@@ -2706,10 +2713,20 @@ class FaceIndex private constructor(private val context: Context) {
         return n
     }
 
+    private val loggedSkippedUndo = HashSet<String>()
+
+    /** Logs a skipped undo record only once while the app process runs. */
+    private fun logSkippedUndo(sourceId: Long, op: MultiOp, detail: String) {
+        val key = "$sourceId:${op.id}:${op.createdAt}"
+        synchronized(loggedSkippedUndo) {
+            if (loggedSkippedUndo.add(key)) AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_SKIPPED: person $sourceId op ${op.id}: $detail")
+        }
+    }
+
     suspend fun multiSplitUndoHistory(sourceId: Long): List<MultiUndoInfo> = mutex.withLock {
         loadMultiOps(sourceId).map {
             val restorable = countRestorable(it, 1)
-            if (restorable == 0) AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_SKIPPED: person $sourceId op ${it.id}: 0 of ${it.faces.size} faces can be restored; skipped so earlier splits can be undone")
+            if (restorable == 0) logSkippedUndo(sourceId, it, "0 of ${it.faces.size} faces can be restored; skipped so earlier splits can be undone")
             MultiUndoInfo(it.id, it.kind, it.createdAt, it.faces.size, restorable)
         }
     }
@@ -2728,7 +2745,7 @@ class FaceIndex private constructor(private val context: Context) {
             }
         }
         for (newer in newerEmpty) {
-            AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_SKIPPED: person $sourceId op ${newer.id}: no restorable faces; skipping it to undo earlier op $opId")
+            logSkippedUndo(sourceId, newer, "no restorable faces; skipping it to undo earlier op $opId")
         }
         if (backupBeforeFaceEdit("face_multi_split_undo") == null) return@withEditLock -2
         var restored = 0
@@ -2780,7 +2797,7 @@ class FaceIndex private constructor(private val context: Context) {
                 sqlDb().execSQL("UPDATE multi_split_ops SET undone = 1 WHERE id = ?", arrayOf<Any>(op.id))
                 for (newer in newerEmpty) {
                     sqlDb().execSQL("UPDATE multi_split_ops SET undone = 2 WHERE id = ?", arrayOf<Any>(newer.id))
-                    AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_SKIPPED: person $sourceId op ${newer.id}: marked skipped (2), not undone; 0 faces restored from it")
+                    logSkippedUndo(sourceId, newer, "marked skipped (2), not undone; 0 faces restored from it")
                 }
             }
         }
