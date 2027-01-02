@@ -278,6 +278,6 @@ class V1030FixesTest {
         val historyComment = src("utils/Limits.kt").substringBefore("const val FACE_ANCHOR_UNDO_HISTORY").substringAfterLast("/**")
         assertTrue(historyComment, historyComment.contains("APPROVED by user on 2027-01-02 20:37 KST"))
         assertFalse(historyComment, historyComment.contains("NEEDS APPROVAL"))
-        assertFalse(src("utils/Limits.kt").contains("NEEDS APPROVAL"))
+        assertTrue(src("utils/Limits.kt").lines().filter { it.contains("NEEDS APPROVAL") }.all { it.contains("v1.0.32") })
     }
 }

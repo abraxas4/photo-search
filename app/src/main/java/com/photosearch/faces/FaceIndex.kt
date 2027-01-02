@@ -2065,4 +2065,544 @@ class FaceIndex private constructor(private val context: Context) {
         AppLogger.i("FaceIndex", "FACE_SELECT_ORDER: person $personId: ${multi.size} faces from photos with 2+ faces of this person shown first, ${single.size} others")
         multi.sortedBy { it.photoUri } + single
     }
+
+    // ======================= v1.0.32: move all "not this person" faces, grouped by similarity =======================
+
+    data class MultiFaceRisk(
+        val faceId: Long,
+        val simSource: Float,
+        /** Confirmed anchor of the source, or source score >= FACE_MULTI_SPLIT_SOURCE_WARN_SIM. Starts excluded. */
+        val warn: Boolean,
+        val confirmedAnchor: Boolean,
+        val unaligned: Boolean
+    )
+
+    data class MultiGroup(
+        val faceIds: List<Long>,
+        val singleton: Boolean,
+        /** No dated source anchor within +/-1 year of some dated face, or a face without a capture date. */
+        val warnYoung: Boolean,
+        val similarExisting: List<Pair<Long, String>>
+    )
+
+    data class MultiSplitPlan(
+        val sourceId: Long,
+        val selected: List<Long>,
+        val risks: List<MultiFaceRisk>,
+        val groups: List<MultiGroup>,
+        val unsorted: List<Long>,
+        val noSourceAnchors: Boolean,
+        val sourceAnchorCount: Int
+    ) {
+        val defaultExcluded: Set<Long> get() = risks.filter { it.warn }.map { it.faceId }.toSet()
+    }
+
+    data class MultiSplitResult(
+        val opId: Long,
+        val moved: Int,
+        val groups: Int,
+        val singletons: Int,
+        val unsorted: Int,
+        val learned: Int,
+        val skipped: Int,
+        val backupBytes: Long,
+        val createdPersonIds: List<Long>
+    )
+
+    data class SimilarCandidate(
+        val faceId: Long,
+        val destPersonId: Long,
+        val simSource: Float,
+        val simDest: Float,
+        val margin: Float,
+        val precheck: Boolean,
+        val nearbyAnchors: Int,
+        val reason: String
+    )
+
+    data class SimilarSplitPlan(
+        val sourceId: Long,
+        val moveOpId: Long,
+        val candidates: List<SimilarCandidate>,
+        val ambiguous: List<SimilarCandidate>,
+        val blockedNoAnchors: Boolean,
+        val revision: Long
+    ) {
+        val prechecked: Set<Long> get() = candidates.filter { it.precheck }.map { it.faceId }.toSet()
+    }
+
+    data class MultiUndoInfo(val opId: Long, val kind: String, val createdAt: Long, val faces: Int)
+
+    private class MultiFaceRec(
+        val faceId: Long, val photoUri: String, val prevPerson: Long, val prevConfirmed: Int, val prevOrphaned: Int,
+        val newPerson: Long, val assignmentId: Long, val rejectId: Long
+    )
+    private class MultiPersonRec(val personId: Long, val created: Boolean, val faceIds: List<Long>, val singleton: Boolean)
+    private class MultiOp(
+        val id: Long, val sourceId: Long, val kind: String, val createdAt: Long, val parentOp: Long,
+        val faces: List<MultiFaceRec>, val persons: List<MultiPersonRec>
+    )
+
+    private fun sqlDb() = db.openHelper.writableDatabase
+
+    private fun ensureMultiTables() {
+        val s = sqlDb()
+        s.execSQL("CREATE TABLE IF NOT EXISTS multi_split_ops (id INTEGER PRIMARY KEY AUTOINCREMENT, sourceId INTEGER NOT NULL, kind TEXT NOT NULL, createdAt INTEGER NOT NULL, parentOp INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL)")
+        s.execSQL("CREATE TABLE IF NOT EXISTS multi_split_persons (personId INTEGER PRIMARY KEY, sourceId INTEGER NOT NULL, singleton INTEGER NOT NULL)")
+    }
+
+    private fun encodeOp(faces: List<MultiFaceRec>, persons: List<MultiPersonRec>): String {
+        val f = org.json.JSONArray()
+        for (x in faces) f.put(org.json.JSONObject().put("f", x.faceId).put("u", x.photoUri).put("p", x.prevPerson).put("c", x.prevConfirmed).put("o", x.prevOrphaned).put("n", x.newPerson).put("a", x.assignmentId).put("r", x.rejectId))
+        val p = org.json.JSONArray()
+        for (x in persons) p.put(org.json.JSONObject().put("p", x.personId).put("c", x.created).put("s", x.singleton).put("f", org.json.JSONArray(x.faceIds)))
+        return org.json.JSONObject().put("faces", f).put("persons", p).toString()
+    }
+
+    private fun decodeOp(id: Long, sourceId: Long, kind: String, createdAt: Long, parentOp: Long, payload: String): MultiOp {
+        val o = org.json.JSONObject(payload)
+        val fa = o.getJSONArray("faces")
+        val faces = (0 until fa.length()).map { i ->
+            val x = fa.getJSONObject(i)
+            MultiFaceRec(x.getLong("f"), x.getString("u"), x.getLong("p"), x.getInt("c"), x.getInt("o"), x.getLong("n"), x.getLong("a"), x.getLong("r"))
+        }
+        val pa = o.getJSONArray("persons")
+        val persons = (0 until pa.length()).map { i ->
+            val x = pa.getJSONObject(i)
+            val ids = x.getJSONArray("f")
+            MultiPersonRec(x.getLong("p"), x.getBoolean("c"), (0 until ids.length()).map { ids.getLong(it) }, x.getBoolean("s"))
+        }
+        return MultiOp(id, sourceId, kind, createdAt, parentOp, faces, persons)
+    }
+
+    private fun loadMultiOps(sourceId: Long? = null): List<MultiOp> {
+        ensureMultiTables()
+        val out = ArrayList<MultiOp>()
+        val sql = if (sourceId == null) "SELECT id, sourceId, kind, createdAt, parentOp, payload FROM multi_split_ops WHERE undone = 0 ORDER BY id DESC"
+        else "SELECT id, sourceId, kind, createdAt, parentOp, payload FROM multi_split_ops WHERE undone = 0 AND sourceId = ? ORDER BY id DESC"
+        val args = if (sourceId == null) emptyArray<String>() else arrayOf(sourceId.toString())
+        sqlDb().query(sql, args).use { c ->
+            while (c.moveToNext()) {
+                try {
+                    out.add(decodeOp(c.getLong(0), c.getLong(1), c.getString(2), c.getLong(3), c.getLong(4), c.getString(5)))
+                } catch (e: Exception) {
+                    AppLogger.e("FaceIndex", "FACE_MULTI_SPLIT_UNDO_READ_FAILED: undo record ${c.getLong(0)} unreadable", e)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun insertMultiOp(sourceId: Long, kind: String, parentOp: Long, faces: List<MultiFaceRec>, persons: List<MultiPersonRec>): Long {
+        ensureMultiTables()
+        val s = sqlDb()
+        s.execSQL(
+            "INSERT INTO multi_split_ops (sourceId, kind, createdAt, parentOp, undone, payload) VALUES (?, ?, ?, ?, 0, ?)",
+            arrayOf<Any>(sourceId, kind, System.currentTimeMillis(), parentOp, encodeOp(faces, persons))
+        )
+        var id = -1L
+        s.query("SELECT last_insert_rowid()").use { c -> if (c.moveToFirst()) id = c.getLong(0) }
+        val keep = Limits.FACE_MULTI_SPLIT_UNDO_HISTORY
+        val ids = ArrayList<Long>()
+        s.query("SELECT id FROM multi_split_ops WHERE sourceId = ? ORDER BY id DESC", arrayOf(sourceId.toString())).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
+        if (ids.size > keep) {
+            val old = ids.drop(keep)
+            for (o in old) s.execSQL("DELETE FROM multi_split_ops WHERE id = ?", arrayOf<Any>(o))
+            AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_TRIMMED: person $sourceId: ${old.size} oldest undo records removed; keeping $keep (FACE_MULTI_SPLIT_UNDO_HISTORY, NEEDS APPROVAL)")
+        }
+        return id
+    }
+
+    private suspend fun takenYear(uri: String, cache: HashMap<String, Int?>): Int? {
+        if (cache.containsKey(uri)) return cache[uri]
+        val t = db.photoDao().getPhotoByUri(uri)?.dateTaken
+        val y = if (t == null || t <= 0L) null else java.util.Calendar.getInstance().apply { timeInMillis = t }.get(java.util.Calendar.YEAR)
+        cache[uri] = y
+        return y
+    }
+
+    private suspend fun sourceAnchorYears(sourceId: Long, anchors: AnchorSets): List<Int?> {
+        val byId = dao.getFacesForPerson(sourceId).associateBy { it.id }
+        val cache = HashMap<String, Int?>()
+        val out = ArrayList<Int?>()
+        for (id in anchors.anchorIds) {
+            val f = byId[id] ?: continue
+            out.add(takenYear(f.photoUri, cache))
+        }
+        return out
+    }
+
+    private fun nearbyCount(year: Int?, anchorYears: List<Int?>): Int {
+        if (year == null) return 0
+        val w = Limits.FACE_SPLIT_PRECHECK_NEARBY_YEARS
+        return anchorYears.count { it != null && kotlin.math.abs(it - year) <= w }
+    }
+
+    private fun personLabel(p: PersonEntity) = p.name?.takeIf { it.isNotBlank() } ?: "이름 없음 ${p.id}"
+
+    /** Groups the selected faces and marks faces that may be the source person. Nothing is changed. */
+    suspend fun planMultiSplit(sourceId: Long, faceIds: Set<Long>, detached: Set<Long> = emptySet()): MultiSplitPlan? = mutex.withLock {
+        val source = dao.getPerson(sourceId) ?: return@withLock null
+        if (source.unsorted == 1) return@withLock null
+        val anchors = anchorSets()
+        val srcAnchors = anchors.byPerson[sourceId] ?: emptyList()
+        val anchorYears = sourceAnchorYears(sourceId, anchors)
+        val faces = faceIds.mapNotNull { dao.getFace(it) }.filter { it.personId == sourceId }.sortedBy { it.id }
+        val risks = ArrayList<MultiFaceRisk>()
+        for (f in faces) {
+            val sim = if (srcAnchors.isEmpty() || !isEvidence(f)) Float.NaN else FaceSplitMath.topKMean(FaceClustering.fromBytes(f.embedding), srcAnchors)
+            val anchor = f.id in anchors.anchorIds
+            val warn = anchor || (!sim.isNaN() && sim >= Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM)
+            risks.add(MultiFaceRisk(f.id, sim, warn, anchor, f.aligned != 1))
+        }
+        val unsorted = faces.filter { it.aligned != 1 }.map { it.id }
+        val clusterable = faces.filter { it.aligned == 1 && it.orphaned == 0 }
+        val orphanSingles = faces.filter { it.aligned == 1 && it.orphaned == 1 }.map { it.id }
+        var blocks = 0
+        val raw = MultiSplitMath.cluster(
+            clusterable.map { MultiSplitMath.Item(it.id, it.photoUri, FaceClustering.fromBytes(it.embedding)) },
+            onSamePhotoBlock = { _, _, _ -> blocks++ }
+        )
+        val regrouped = ArrayList<List<Long>>()
+        val singles = ArrayList<Long>()
+        for (g in raw) {
+            val stay = g.filter { it !in detached }
+            val gone = g.filter { it in detached }
+            if (stay.isNotEmpty()) regrouped.add(stay)
+            singles.addAll(gone)
+        }
+        for (id in singles) regrouped.add(listOf(id))
+        for (id in orphanSingles) regrouped.add(listOf(id))
+        val byId = faces.associateBy { it.id }
+        val cache = HashMap<String, Int?>()
+        val persons = dao.getAllPersons().filter { it.unsorted == 0 && it.id != sourceId }
+        val allFaces = dao.getAllFaces()
+        val groups = ArrayList<MultiGroup>()
+        for (g in regrouped.sortedBy { it.first() }) {
+            val young = g.any { id ->
+                val y = takenYear(byId[id]!!.photoUri, cache)
+                y == null || nearbyCount(y, anchorYears) == 0
+            }
+            val similar = ArrayList<Pair<Long, String>>()
+            val members = g.filter { isEvidence(byId[it]!!) }.map { FaceClustering.fromBytes(byId[it]!!.embedding) }
+            if (members.isNotEmpty()) for (p in persons) {
+                val refs = anchors.byPerson[p.id] ?: allFaces.filter { it.personId == p.id && isEvidence(it) }.map { FaceClustering.fromBytes(it.embedding) }
+                if (refs.isEmpty()) continue
+                val score = members.map { FaceSplitMath.topKMean(it, refs) }.average().toFloat()
+                if (score >= Limits.FACE_MULTI_SPLIT_CLUSTER_SIM) similar.add(p.id to personLabel(p))
+            }
+            groups.add(MultiGroup(g, g.size == 1, young, similar))
+        }
+        val warned = risks.count { it.warn }
+        AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_CLUSTER: person $sourceId: selected=${faces.size}, groups=${groups.count { !it.singleton }}, singletons=${groups.count { it.singleton }}, detached=${singles.size}, unsorted=${unsorted.size}, orphanedSingletons=${orphanSingles.size}, threshold=${Limits.FACE_MULTI_SPLIT_CLUSTER_SIM} average linkage, samePhotoBlocks=$blocks, sourceAnchors=${srcAnchors.size}, warnedSourceLike=$warned (>= ${Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM} or confirmed anchor), youngWarnings=${groups.count { it.warnYoung }}")
+        if (srcAnchors.isEmpty()) AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; moving and candidate suggestions are blocked until anchors are saved")
+        MultiSplitPlan(sourceId, faces.map { it.id }, risks, groups, unsorted, srcAnchors.isEmpty(), srcAnchors.size)
+    }
+
+    /**
+     * Moves the included faces. [groups] are the groups shown to the user (after detaching).
+     * Warned faces are moved only if they are in [included]; only moved faces that were not warned, or were warned and explicitly included, are learned as '아님'.
+     * Moved faces are NOT confirmed as anchors. Unaligned faces go to the unsorted bucket.
+     */
+    suspend fun applyMultiSplit(sourceId: Long, groups: List<List<Long>>, included: Set<Long>, explicitlyIncludedWarned: Set<Long>): MultiSplitResult? = withEditLock {
+        val source = dao.getPerson(sourceId) ?: return@withEditLock null
+        if (source.unsorted == 1 || included.isEmpty()) return@withEditLock null
+        val anchors = anchorSets()
+        val srcAnchors = anchors.byPerson[sourceId] ?: emptyList()
+        if (srcAnchors.isEmpty()) {
+            AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; nothing moved; save anchors first")
+            return@withEditLock null
+        }
+        if (backupBeforeFaceEdit("face_multi_split") == null) return@withEditLock null
+        val c = clusters()
+        val now = System.currentTimeMillis()
+        val recs = ArrayList<MultiFaceRec>()
+        val persons = ArrayList<MultiPersonRec>()
+        val uris = HashSet<String>()
+        var learned = 0
+        var skipped = 0
+        var unsortedMoved = 0
+        var opId = -1L
+        ensureMultiTables()
+        runInTransaction {
+            suspend fun moveOne(f: FaceEntity, dest: Long, learn: Boolean) {
+                val rejectBefore = dao.getRejectsForPerson(sourceId).map { it.id }.toHashSet()
+                cacheSubtract(c, f)
+                dao.setFacePerson(f.id, dest)
+                if (f.aligned == 1 && f.orphaned == 0 && !isUnsorted(dest)) { inCache.add(f.id); c.add(dest, FaceClustering.fromBytes(f.embedding)) }
+                var rejectId = -1L
+                if (learn && learnReject(c, sourceId, f, now)) {
+                    learned++
+                    rejectId = dao.getRejectsForPerson(sourceId).map { it.id }.filter { it !in rejectBefore }.maxOrNull() ?: -1L
+                }
+                recordAssignmentForFace(f, dest, source = "manual", path = "MULTI_SPLIT_SELECTED", bestSim = Float.NaN, secondBestSim = Float.NaN, secondBestPersonId = sourceId, now = now)
+                val a = dao.getLatestAssignmentForFace(f.id)!!
+                recs.add(MultiFaceRec(f.id, f.photoUri, sourceId, f.confirmed, f.orphaned, dest, a.id, rejectId))
+                uris.add(f.photoUri)
+            }
+            val placed = HashSet<Long>()
+            for (g in groups) {
+                val members = ArrayList<FaceEntity>()
+                for (id in g) {
+                    if (id !in included || id in placed) continue
+                    val f = dao.getFace(id)
+                    if (f == null || f.personId != sourceId) { skipped++; continue }
+                    if (f.aligned != 1) continue
+                    members.add(f)
+                }
+                if (members.isEmpty()) continue
+                val pid = dao.insertPerson(PersonEntity(createdAt = now))
+                for (f in members) {
+                    val warned = f.id in anchors.anchorIds || (isEvidence(f) && FaceSplitMath.topKMean(FaceClustering.fromBytes(f.embedding), srcAnchors) >= Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM)
+                    if (warned && f.id !in explicitlyIncludedWarned) {
+                        AppLogger.w("FaceIndex", "FACE_SPLIT_ANCHOR_PROTECTED: face ${f.id} looks like person $sourceId or is its confirmed anchor and was not explicitly included; not moved")
+                        skipped++
+                        continue
+                    }
+                    moveOne(f, pid, learn = true)
+                    placed.add(f.id)
+                }
+                val movedIds = recs.filter { it.newPerson == pid }.map { it.faceId }
+                if (movedIds.isEmpty()) {
+                    dao.deletePerson(pid)
+                } else {
+                    val singleton = movedIds.size == 1
+                    persons.add(MultiPersonRec(pid, true, movedIds, singleton))
+                    sqlDb().execSQL("INSERT OR REPLACE INTO multi_split_persons (personId, sourceId, singleton) VALUES (?, ?, ?)", arrayOf<Any>(pid, sourceId, if (singleton) 1 else 0))
+                }
+            }
+            val unaligned = included.filter { it !in placed }.mapNotNull { dao.getFace(it) }.filter { it.personId == sourceId && it.aligned != 1 }
+            if (unaligned.isNotEmpty()) {
+                val bucket = unsortedBucket()
+                for (f in unaligned) {
+                    val warned = f.id in anchors.anchorIds
+                    if (warned && f.id !in explicitlyIncludedWarned) {
+                        AppLogger.w("FaceIndex", "FACE_SPLIT_ANCHOR_PROTECTED: unaligned face ${f.id} is a confirmed anchor of person $sourceId and was not explicitly included; not moved")
+                        skipped++
+                        continue
+                    }
+                    moveOne(f, bucket, learn = false)
+                    unsortedMoved++
+                    placed.add(f.id)
+                }
+            }
+            if (recs.isNotEmpty()) {
+                refreshPhotos(uris)
+                opId = insertMultiOp(sourceId, "move", 0L, recs, persons)
+            }
+        }
+        if (recs.isEmpty()) {
+            AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_APPLY: person $sourceId: nothing moved (skipped=$skipped)")
+            return@withEditLock null
+        }
+        clustering = null
+        val bytes = java.io.File(context.filesDir, DbBackup.BACKUP_DIR).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_APPLY: person $sourceId op $opId: moved=${recs.size}, groups=${persons.count { !it.singleton }}, singletons=${persons.count { it.singleton }}, unsorted=$unsortedMoved, learned '아님' +$learned, skipped=$skipped, confirmed as anchors +0; backup folder $bytes bytes")
+        MultiSplitResult(opId, recs.size, persons.count { !it.singleton }, persons.count { it.singleton }, unsortedMoved, learned, skipped, bytes, persons.map { it.personId })
+    }
+
+    private suspend fun planSimilarSplitLocked(sourceId: Long, moveOpId: Long): SimilarSplitPlan? {
+        val op = loadMultiOps().firstOrNull { it.id == moveOpId && it.sourceId == sourceId && it.kind == "move" } ?: return null
+        val anchors = anchorSets()
+        val srcAnchors = anchors.byPerson[sourceId] ?: emptyList()
+        if (srcAnchors.isEmpty()) {
+            AppLogger.w("FaceIndex", "FACE_SIMILAR_SPLIT_BLOCKED_NO_ANCHORS: person $sourceId has no confirmed anchors; no candidates suggested")
+            return SimilarSplitPlan(sourceId, moveOpId, emptyList(), emptyList(), true, reindexRevision)
+        }
+        val anchorYears = sourceAnchorYears(sourceId, anchors)
+        val created = op.persons.filter { it.created }
+        val destIds = created.map { it.personId }.toHashSet()
+        val refs = HashMap<Long, List<FloatArray>>()
+        val sizes = HashMap<Long, Int>()
+        val destPhotos = HashMap<Long, Set<String>>()
+        for (p in created) {
+            if (dao.getPerson(p.personId) == null) continue
+            val fs = dao.getFacesForPerson(p.personId)
+            refs[p.personId] = fs.filter { isEvidence(it) }.map { FaceClustering.fromBytes(it.embedding) }
+            sizes[p.personId] = fs.size
+            destPhotos[p.personId] = fs.map { it.photoUri }.toHashSet()
+        }
+        val others = anchors.byPerson.filterKeys { it != sourceId && it !in destIds }
+        val cache = HashMap<String, Int?>()
+        val passed = ArrayList<SimilarCandidate>()
+        val ambiguous = ArrayList<SimilarCandidate>()
+        var belowGate = 0; var marginSkip = 0; var notTop = 0; var examined = 0
+        val sourceFaces = dao.getFacesForPerson(sourceId)
+        for (f in sourceFaces) {
+            if (f.confirmed == 1 || !isEvidence(f)) continue
+            examined++
+            val e = FaceClustering.fromBytes(f.embedding)
+            val a = FaceSplitMath.topKMean(e, srcAnchors)
+            var best = Float.NaN
+            var bestId = -1L
+            var second = Float.NaN
+            for ((pid, list) in refs) {
+                if (list.isEmpty()) continue
+                val s = FaceSplitMath.topKMean(e, list)
+                if (best.isNaN() || s > best) { second = best; best = s; bestId = pid }
+                else if (second.isNaN() || s > second) second = s
+            }
+            if (bestId < 0) continue
+            var bestOther = Float.NaN
+            for ((_, list) in others) {
+                val s = FaceSplitMath.topKMean(e, list)
+                if (bestOther.isNaN() || s > bestOther) bestOther = s
+            }
+            when (FaceSplitMath.judge(a, best, bestOther, Limits.FACE_SPLIT_MARGIN)) {
+                FaceSplitMath.Verdict.PROPOSE -> {}
+                FaceSplitMath.Verdict.MARGIN_SOURCE -> { marginSkip++; continue }
+                FaceSplitMath.Verdict.NOT_BEST_OTHER -> { notTop++; continue }
+                else -> { belowGate++; continue }
+            }
+            val margin = best - a
+            val year = takenYear(f.photoUri, cache)
+            val near = nearbyCount(year, anchorYears)
+            val tie = (!second.isNaN() && second == best) || (!bestOther.isNaN() && bestOther == best)
+            val size = sizes[bestId] ?: 0
+            val pre = margin >= Limits.FACE_SPLIT_PRECHECK_MARGIN &&
+                size >= Limits.FACE_SPLIT_PRECHECK_MIN_CLUSTER &&
+                year != null && near >= Limits.FACE_SPLIT_PRECHECK_MIN_NEARBY_ANCHORS && !tie
+            val reason = when {
+                pre -> "미리 체크"
+                year == null -> "촬영일 없음"
+                near < Limits.FACE_SPLIT_PRECHECK_MIN_NEARBY_ANCHORS -> "가까운 시기 기준 부족"
+                size < Limits.FACE_SPLIT_PRECHECK_MIN_CLUSTER -> "혼자인 얼굴 묶음"
+                tie -> "동점"
+                else -> "차이 부족"
+            }
+            passed.add(SimilarCandidate(f.id, bestId, a, best, margin, pre, near, reason))
+        }
+        val photoOf = sourceFaces.associate { it.id to it.photoUri }
+        val kept = ArrayList<SimilarCandidate>()
+        var samePhoto = 0
+        for ((dest, list) in passed.groupBy { it.destPersonId }) {
+            val seen = HashSet<String>()
+            for (x in list.sortedByDescending { it.margin }) {
+                val uri = photoOf[x.faceId] ?: continue
+                if (uri in (destPhotos[dest] ?: emptySet()) || !seen.add(uri)) {
+                    samePhoto++
+                    ambiguous.add(x.copy(precheck = false, reason = "같은 사진 규칙"))
+                } else kept.add(x)
+            }
+        }
+        AppLogger.i("FaceIndex", "FACE_SIMILAR_SPLIT_PLAN: person $sourceId op $moveOpId: examined=$examined, candidates=${kept.size}, prechecked=${kept.count { it.precheck }}, ambiguous=$samePhoto, belowGate=$belowGate, marginSkip=$marginSkip, notTop1=$notTop, margin=${Limits.FACE_SPLIT_MARGIN}, precheckMargin=${Limits.FACE_SPLIT_PRECHECK_MARGIN}, minCluster=${Limits.FACE_SPLIT_PRECHECK_MIN_CLUSTER}, nearby>=${Limits.FACE_SPLIT_PRECHECK_MIN_NEARBY_ANCHORS} within +/-${Limits.FACE_SPLIT_PRECHECK_NEARBY_YEARS}y")
+        return SimilarSplitPlan(sourceId, moveOpId, kept.sortedByDescending { it.margin }, ambiguous, false, reindexRevision)
+    }
+
+    /** Candidate remaining faces of the source that look like one of the groups created by [moveOpId]. */
+    suspend fun planSimilarSplit(sourceId: Long, moveOpId: Long): SimilarSplitPlan? = mutex.withLock {
+        planSimilarSplitLocked(sourceId, moveOpId)
+    }
+
+    /** Moves only checked faces that are still candidates now. Returns moved count, -1 stale, -2 backup failed, -3 blocked. */
+    suspend fun applySimilarSplit(plan: SimilarSplitPlan, checked: Set<Long>, precheckedShown: Set<Long>): Int = withEditLock {
+        if (plan.revision != reindexRevision) {
+            AppLogger.w("FaceIndex", "FACE_PREVIEW_STALE: similar split rejected (reindex ran)")
+            return@withEditLock -1
+        }
+        val fresh = planSimilarSplitLocked(plan.sourceId, plan.moveOpId) ?: return@withEditLock -1
+        if (fresh.blockedNoAnchors) return@withEditLock -3
+        val allowedCandidates = fresh.candidates.associateBy { it.faceId }
+        val toMove = checked.mapNotNull { allowedCandidates[it] }
+        val dropped = checked.size - toMove.size
+        val uncheckedPre = precheckedShown.count { it !in checked }
+        AppLogger.i("FaceIndex", "FACE_SIMILAR_SPLIT_APPLY: person ${plan.sourceId} op ${plan.moveOpId}: precheckedShown=${precheckedShown.size}, precheckedUncheckedByUser=$uncheckedPre, checked=${checked.size}, droppedNotStillCandidates=$dropped")
+        if (toMove.isEmpty()) return@withEditLock 0
+        if (backupBeforeFaceEdit("face_similar_split") == null) return@withEditLock -2
+        val c = clusters()
+        val now = System.currentTimeMillis()
+        val recs = ArrayList<MultiFaceRec>()
+        val uris = HashSet<String>()
+        var stale = 0
+        var opId = -1L
+        ensureMultiTables()
+        runInTransaction {
+            for (x in toMove) {
+                val f = dao.getFace(x.faceId)
+                if (f == null || f.personId != plan.sourceId || f.confirmed == 1 || dao.getPerson(x.destPersonId) == null) { stale++; continue }
+                cacheSubtract(c, f)
+                dao.setFacePerson(f.id, x.destPersonId)
+                if (f.aligned == 1 && f.orphaned == 0) { inCache.add(f.id); c.add(x.destPersonId, FaceClustering.fromBytes(f.embedding)) }
+                recordAssignmentForFace(f, x.destPersonId, source = "manual", path = "MULTI_SPLIT_SIMILAR", bestSim = x.simDest, secondBestSim = x.simSource, secondBestPersonId = plan.sourceId, now = now)
+                val a = dao.getLatestAssignmentForFace(f.id)!!
+                recs.add(MultiFaceRec(f.id, f.photoUri, plan.sourceId, f.confirmed, f.orphaned, x.destPersonId, a.id, -1L))
+                uris.add(f.photoUri)
+            }
+            if (recs.isNotEmpty()) {
+                refreshPhotos(uris)
+                val persons = recs.groupBy { it.newPerson }.map { (pid, list) -> MultiPersonRec(pid, false, list.map { it.faceId }, false) }
+                opId = insertMultiOp(plan.sourceId, "similar", plan.moveOpId, recs, persons)
+            }
+        }
+        if (recs.isEmpty()) return@withEditLock 0
+        clustering = null
+        AppLogger.i("FaceIndex", "FACE_SIMILAR_SPLIT_APPLY: person ${plan.sourceId} undo op $opId: moved=${recs.size}, staleSkipped=$stale, confirmed +0, learned '아님' +0")
+        recs.size
+    }
+
+    suspend fun multiSplitUndoHistory(sourceId: Long): List<MultiUndoInfo> = mutex.withLock {
+        loadMultiOps(sourceId).map { MultiUndoInfo(it.id, it.kind, it.createdAt, it.faces.size) }
+    }
+
+    /** Undoes the newest operation of [sourceId] first. Restores faces, removes learned '아님' rows added by it, deletes created persons only if nothing else was added. */
+    suspend fun undoMultiSplit(sourceId: Long, opId: Long): Int = withEditLock {
+        val ops = loadMultiOps(sourceId)
+        val op = ops.firstOrNull { it.id == opId } ?: return@withEditLock 0
+        if (ops.first().id != op.id) {
+            AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_UNDO_ORDER: person $sourceId op $opId is not the newest (${ops.first().id}); undo newer operations first")
+            return@withEditLock -4
+        }
+        if (backupBeforeFaceEdit("face_multi_split_undo") == null) return@withEditLock -2
+        var restored = 0
+        var skipped = 0
+        var rejectsRemoved = 0
+        var personsDeleted = 0
+        var personsKept = 0
+        val uris = HashSet<String>()
+        runInTransaction {
+            for (r in op.faces) {
+                val f = dao.getFace(r.faceId)
+                if (f == null || f.personId != r.newPerson || f.photoUri != r.photoUri || dao.getLatestAssignmentForFace(f.id)?.id != r.assignmentId) {
+                    skipped++
+                    continue
+                }
+                dao.setFacePerson(f.id, r.prevPerson)
+                dao.setConfirmedAndOrphaned(f.id, r.prevConfirmed, r.prevOrphaned)
+                dao.deleteAssignment(r.assignmentId)
+                if (r.rejectId > 0) {
+                    dao.deleteRejects(listOf(r.rejectId))
+                    rejectsRemoved++
+                }
+                uris.add(f.photoUri)
+                restored++
+            }
+            for (p in op.persons) {
+                if (!p.created) continue
+                val person = dao.getPerson(p.personId) ?: continue
+                val remaining = dao.getFacesForPerson(p.personId)
+                if (remaining.isEmpty() && person.name.isNullOrBlank()) {
+                    dao.deletePerson(p.personId)
+                    sqlDb().execSQL("DELETE FROM multi_split_persons WHERE personId = ?", arrayOf<Any>(p.personId))
+                    personsDeleted++
+                } else if (remaining.isNotEmpty()) {
+                    personsKept++
+                    AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_PERSON_KEPT: person ${p.personId} still has ${remaining.size} faces that were not part of this undo; not deleted")
+                }
+            }
+            refreshPhotos(uris)
+            sqlDb().execSQL("UPDATE multi_split_ops SET undone = 1 WHERE id = ?", arrayOf<Any>(op.id))
+        }
+        clustering = null
+        AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO: person $sourceId op $opId (${op.kind}): restored=$restored, skippedChanged=$skipped, learned '아님' removed=$rejectsRemoved, personsDeleted=$personsDeleted, personsKept=$personsKept")
+        restored
+    }
+
+    /** Unnamed persons created as single-face groups by multi split and still holding one face. */
+    suspend fun singletonSplitPersonIds(): Set<Long> = mutex.withLock {
+        ensureMultiTables()
+        val ids = HashSet<Long>()
+        sqlDb().query("SELECT personId FROM multi_split_persons WHERE singleton = 1").use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
+        ids.filter { id -> dao.getPerson(id)?.let { p -> p.name.isNullOrBlank() && p.unsorted == 0 } == true && dao.countFacesForPerson(id) == 1 }.toHashSet()
+    }
+
 }

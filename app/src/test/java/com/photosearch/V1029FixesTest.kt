@@ -321,6 +321,6 @@ class V1029FixesTest {
             assertFalse(name + comment, comment.contains("NEEDS APPROVAL"))
         }
         val remaining = l.lines().filter { it.contains("NEEDS APPROVAL") }
-        assertTrue(remaining.toString(), remaining.all { it.contains("v1.0.29") })
+        assertTrue(remaining.toString(), remaining.all { it.contains("v1.0.29") || it.contains("v1.0.32") })
     }
 }

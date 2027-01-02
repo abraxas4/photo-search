@@ -50,6 +50,27 @@ object Limits {
     /** APPROVED by user on 2027-01-02 20:37 KST (new in v1.0.29): number of recent anchor saves per person that can be undone as a batch. Older undo records are removed; saved faces are unchanged (FACE_ANCHOR_HISTORY_TRIMMED). */
     const val FACE_ANCHOR_UNDO_HISTORY = 10
 
+    /** NEEDS APPROVAL — proposed 2027-01-02 (new in v1.0.32): average-linkage threshold for grouping the faces selected as "not this person". Separate from FACE_CLUSTER_SIM, which compares a face with a cluster centre. */
+    const val FACE_MULTI_SPLIT_CLUSTER_SIM = 0.60f
+
+    /** NEEDS APPROVAL — proposed 2027-01-02 (new in v1.0.32): "비슷한 얼굴도 빼기" candidates with margin >= this and the nearby-anchor rule start checked. */
+    const val FACE_SPLIT_PRECHECK_MARGIN = 0.20f
+
+    /** NEEDS APPROVAL — proposed 2027-01-02 (new in v1.0.32): minimum faces in the destination group before a candidate may start checked. */
+    const val FACE_SPLIT_PRECHECK_MIN_CLUSTER = 2
+
+    /** NEEDS APPROVAL — proposed 2027-01-02 (new in v1.0.32): minimum source anchors with a capture date within +/- this many years of the candidate photo for pre-check. */
+    const val FACE_SPLIT_PRECHECK_NEARBY_YEARS = 1
+
+    /** NEEDS APPROVAL — proposed 2027-01-02 (new in v1.0.32): minimum number of nearby source anchors for pre-check. Photos without a capture date are never pre-checked. */
+    const val FACE_SPLIT_PRECHECK_MIN_NEARBY_ANCHORS = 3
+
+    /** NEEDS APPROVAL — proposed 2027-01-02 (new in v1.0.32): before moving, selected faces whose score to the source anchors is >= this start excluded and are learned as '아님' only if the user explicitly includes them. */
+    const val FACE_MULTI_SPLIT_SOURCE_WARN_SIM = 0.60f
+
+    /** NEEDS APPROVAL — proposed 2027-01-02 (new in v1.0.32): number of recent multi-split operations per source person kept for undo (stored in the DB, so a restore restores them together). */
+    const val FACE_MULTI_SPLIT_UNDO_HISTORY = 10
+
     /** APPROVED by user on 2027-01-02: other v1.0.27 behaviour (low-space deletion of old automatic backups, one-time edit without backup after explicit confirmation, excluding warned faces initially when saving anchors, merge hint). */
 
     /** Diagnostic only (not a rule): margins whose candidate counts are logged on the first split preview. */
@@ -58,6 +79,7 @@ object Limits {
     fun lines(): List<String> = listOf(
         "Pre-edit backups (v1.0.27, approved 2027-01-02): keep the most recent FACE_EDIT_BACKUP_KEEP=$FACE_EDIT_BACKUP_KEEP automatic backups; also the first automatic backup of each day is kept (v1.0.28, approved 2027-01-02 20:10 KST); insufficient storage allows an edit only after explicit user confirmation; merge hint shows $FACE_MERGE_HINT_DISPLAY_NAMES names (v1.0.28, approved 2027-01-02 20:10 KST)",
         "Anchor save undo history (v1.0.29, approved 2027-01-02 20:37 KST): FACE_ANCHOR_UNDO_HISTORY=$FACE_ANCHOR_UNDO_HISTORY recent saves per person",
+        "Multi split (v1.0.32, NEEDS APPROVAL — proposed 2027-01-02): cluster=$FACE_MULTI_SPLIT_CLUSTER_SIM average linkage, candidate margin=FACE_SPLIT_MARGIN=$FACE_SPLIT_MARGIN, precheck margin=$FACE_SPLIT_PRECHECK_MARGIN, precheck min cluster=$FACE_SPLIT_PRECHECK_MIN_CLUSTER, nearby anchors >= $FACE_SPLIT_PRECHECK_MIN_NEARBY_ANCHORS within +/-$FACE_SPLIT_PRECHECK_NEARBY_YEARS year, undated never prechecked, source warning >= $FACE_MULTI_SPLIT_SOURCE_WARN_SIM, undo history=$FACE_MULTI_SPLIT_UNDO_HISTORY",
         "GPS landmark radius: ${LandmarkFinder.LANDMARK_DISTANCE_KM} km, top 10 (approved)",
         "Vision landmark threshold: ${VisionLandmarkClassifier.LANDMARK_CONFIDENCE_THRESHOLD} (approved)",
         "Battery: index only when >= ${BatteryUtils.MIN_BATTERY_PERCENT}% or charging (approved)",

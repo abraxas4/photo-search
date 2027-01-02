@@ -39,13 +39,15 @@ fun FaceSelectScreen(
     onAddToExisting: (Set<Long>, Long) -> Unit,
     onSaveAnchors: (Set<Long>) -> Unit,
     unnamedTargets: List<PersonSummary>,
-    onProtectedMove: ((Set<Long>, Long?, Set<Long>) -> Unit)? = null
+    onProtectedMove: ((Set<Long>, Long?, Set<Long>) -> Unit)? = null,
+    onMultiApplied: ((FaceIndex.MultiSplitResult) -> Unit)? = null
 ) {
     var ordered by remember(person.id) { mutableStateOf<List<FaceEntity>?>(null) }
     var selected by remember(person.id) { mutableStateOf(emptySet<Long>()) }
     var zoom by remember { mutableStateOf<FaceEntity?>(null) }
     var pickExisting by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Pair<Set<Long>, Long?>?>(null) }
+    var multi by remember { mutableStateOf<Set<Long>?>(null) }
     var confirmAnchors by remember { mutableStateOf<Set<Long>?>(null) }
     val selectScope = rememberCoroutineScope()
     var selectionNotice by remember(person.id) { mutableStateOf<String?>(null) }
@@ -62,8 +64,9 @@ fun FaceSelectScreen(
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(12.dp)) {
-                Text("${PeoplePicker.label(person)}: 같은 아이를 모두 고르세요 (${selected.size}개 선택)", style = MaterialTheme.typography.titleMedium)
-                Text("한 사진에 이 사람으로 된 얼굴이 2개 이상이면 먼저 보여요. 길게 누르면 크게 봐요. 여러 시기의 얼굴을 10개쯤 고르면 나머지를 더 잘 찾아요.", style = MaterialTheme.typography.bodySmall)
+                Text("${PeoplePicker.label(person)}${subjectParticle(PeoplePicker.label(person))} 아닌 얼굴을 모두 고르세요 (여러 아이가 섞여도 괜찮아요)", style = MaterialTheme.typography.titleMedium)
+                Text("${PeoplePicker.label(person)} 얼굴은 고르지 마세요 · ${PeoplePicker.label(person)}의 어릴 때일 수 있으면 고르지 마세요 · 고른 얼굴은 닮은 얼굴끼리 자동으로 나눠요 (${selected.size}개 선택)", style = MaterialTheme.typography.bodyMedium)
+                Text("한 사진에 이 폴더로 분류된 얼굴이 2개 이상이면 먼저 보여요. 길게 누르면 크게 봐요. 모르는 얼굴은 모두 골라도 괜찮아요.", style = MaterialTheme.typography.bodySmall)
                 selectionNotice?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
                 Spacer(Modifier.height(8.dp))
                 val list = ordered
@@ -84,9 +87,9 @@ fun FaceSelectScreen(
                 }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onCancel) { Text("취소") }
-                    if (unnamedTargets.isNotEmpty()) TextButton(enabled = selected.isNotEmpty(), onClick = { pickExisting = true }) { Text("기존 이름 없는 인물에 추가") }
-                    TextButton(enabled = selected.isNotEmpty(), onClick = { confirmAnchors = selected }) { Text("기준 얼굴로 저장") }
-                    Button(enabled = selected.isNotEmpty(), onClick = { confirm = selected to null }) { Text("새 인물로 옮기기 (${selected.size}개)") }
+                    if (unnamedTargets.isNotEmpty()) TextButton(enabled = selected.isNotEmpty(), onClick = { pickExisting = true }) { Text("이전에 빼낸 다른 아이에게 추가") }
+                    TextButton(enabled = selected.isNotEmpty(), onClick = { confirmAnchors = selected }) { Text("이 폴더 주인(${PeoplePicker.label(person)})의 기준 얼굴로 저장") }
+                    Button(enabled = selected.isNotEmpty(), onClick = { multi = selected }) { Text("고른 얼굴을 닮은 얼굴끼리 나눠 옮기기 (${selected.size}개)") }
                 }
             }
         }
@@ -100,6 +103,16 @@ fun FaceSelectScreen(
             personId = person.id, label = PeoplePicker.label(person), faces = chosen, vm = vm,
             onBack = { excluded -> backToSelection(excluded, "anchor-save"); confirmAnchors = null },
             onConfirm = { finalIds -> confirmAnchors = null; onSaveAnchors(finalIds) }
+        )
+    }
+    multi?.let { ids ->
+        MultiSplitConfirmScreen(
+            sourcePersonId = person.id,
+            sourceLabel = PeoplePicker.label(person),
+            faceIds = ids,
+            vm = vm,
+            onBack = { multi = null },
+            onApplied = { r -> multi = null; onMultiApplied?.invoke(r) }
         )
     }
     confirm?.let { (ids, into) ->
@@ -118,7 +131,7 @@ fun FaceSelectScreen(
     if (pickExisting) {
         AlertDialog(
             onDismissRequest = { pickExisting = false },
-            title = { Text("어느 인물에 추가할까요?") },
+            title = { Text("이전에 빼낸 다른 아이 중 누구에게 추가할까요?") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(unnamedTargets, key = { it.id }) { t ->
@@ -305,10 +318,10 @@ fun SplitConfirmScreen(sourcePersonId: Long, sourceLabel: String, faces: List<Fa
     Dialog(onDismissRequest = { if (!loading) onBack(state.excluded(faces)) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(12.dp)) {
-                Text("옮길 얼굴 확인 (${finalIds.size}개)", style = MaterialTheme.typography.titleMedium)
-                Text("고른 얼굴만 보여 줘요. 눌러서 뺄 수 있어요. 옮긴 얼굴은 $sourceLabel 의 '아님'으로 기억되고 새 인물의 기준 얼굴이 돼요.", style = MaterialTheme.typography.bodySmall)
+                Text("$sourceLabel 폴더에서 빼낼 다른 아이 한 명의 얼굴 확인 (${finalIds.size}개)", style = MaterialTheme.typography.titleMedium)
+                Text("아래 얼굴은 모두 이 폴더 주인($sourceLabel)이 아닌 다른 아이 한 명의 얼굴이어야 해요. $sourceLabel 얼굴이나 또 다른 아이의 얼굴은 눌러서 빼세요. 옮긴 얼굴은 이 폴더 주인($sourceLabel)의 '아님'으로 기억되고, " + (if (intoExisting) "추가할 다른 아이의 기준 얼굴이 돼요." else "새 인물의 기준 얼굴이 돼요."), style = MaterialTheme.typography.bodySmall)
                 if (anchors.isNotEmpty()) {
-                    Text("⚠ 고른 얼굴 중 ${anchors.size}개는 $sourceLabel 의 '본인 맞음' 기준 얼굴이에요. 정말 다른 아이라면 그 얼굴을 눌러 '포함'하세요. 포함하지 않으면 옮기지 않아요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    Text("⚠ 고른 얼굴 중 ${anchors.size}개는 이 폴더 주인($sourceLabel)의 '본인 맞음' 기준 얼굴이에요. 정말 빼낼 다른 아이의 얼굴이라면 그 얼굴을 눌러 '포함'하세요. 포함하지 않으면 옮기지 않아요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
                 state.notice?.let { Text("⚠ $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
                 if (error) {
@@ -326,7 +339,7 @@ fun SplitConfirmScreen(sourcePersonId: Long, sourceLabel: String, faces: List<Fa
                                 FaceThumb(f.id, vm, 104.dp, f)
                             }
                             if (f.id in state.unavailable) Text("옮겼거나 없어진 얼굴", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                            else if (isAnchor) Text(if (included) "$sourceLabel 기준 얼굴 · 포함됨" else "$sourceLabel 기준 얼굴 · 눌러서 포함", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                            else if (isAnchor) Text(if (included) "이 폴더 주인($sourceLabel) 기준 얼굴 · 포함됨" else "이 폴더 주인($sourceLabel) 기준 얼굴 · 눌러서 포함", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                             else if (f.id in state.removed) Text("뺌", style = MaterialTheme.typography.labelSmall)
                         }
                     }
@@ -355,7 +368,7 @@ fun SplitConfirmScreen(sourcePersonId: Long, sourceLabel: String, faces: List<Fa
                             }
                             loading = false
                         }
-                    }) { Text(if (intoExisting) "체크된 ${finalIds.size}개 추가" else "체크된 ${finalIds.size}개 새 인물로 옮기기") }
+                    }) { Text(if (intoExisting) "다른 아이 한 명에게 ${finalIds.size}개 추가" else "다른 아이 한 명을 새 인물로 옮기기 (${finalIds.size}개)") }
                 }
             }
         }
@@ -549,5 +562,200 @@ fun AnchorByYearScreen(personId: Long, label: String, vm: PeopleViewModel, onClo
             text = { Text(result.message()) },
             confirmButton = { TextButton(onClick = dismiss) { Text("확인") } }
         )
+    }
+}
+
+/** Korean subject particle: 동휘 -> 동휘가, 사람 -> 사람이. */
+fun subjectParticle(name: String): String {
+    val ch = name.trim().lastOrNull() ?: return "가"
+    if (ch in '\uAC00'..'\uD7A3') return if ((ch.code - 0xAC00) % 28 == 0) "가" else "이"
+    if (ch.isDigit()) return if (ch in "013678") "이" else "가"
+    return "가"
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MultiSplitConfirmScreen(
+    sourcePersonId: Long,
+    sourceLabel: String,
+    faceIds: Set<Long>,
+    vm: PeopleViewModel,
+    onBack: () -> Unit,
+    onApplied: (FaceIndex.MultiSplitResult) -> Unit
+) {
+    var plan by remember(sourcePersonId, faceIds) { mutableStateOf<FaceIndex.MultiSplitPlan?>(null) }
+    var detached by remember(sourcePersonId, faceIds) { mutableStateOf(emptySet<Long>()) }
+    var excluded by remember(sourcePersonId, faceIds) { mutableStateOf<Set<Long>?>(null) }
+    var explicit by remember(sourcePersonId, faceIds) { mutableStateOf(emptySet<Long>()) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(sourcePersonId, faceIds, detached) {
+        val next = vm.planMultiSplit(sourcePersonId, faceIds, detached)
+        plan = next
+        if (next == null) failed = true
+        else if (excluded == null) excluded = next.defaultExcluded
+    }
+    val p = plan
+    val ex = excluded ?: emptySet()
+    val included = (p?.selected ?: emptyList()).filter { it !in ex }.toSet()
+    Dialog(onDismissRequest = { if (!busy) onBack() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Text("${sourceLabel}${subjectParticle(sourceLabel)} 아닌 얼굴 확인 (${included.size}개 옮김)", style = MaterialTheme.typography.titleMedium)
+                Text("고른 얼굴은 닮은 얼굴끼리 자동으로 나눠 각각 새 인물로 옮겨요. ${sourceLabel}의 어릴 때일 수 있으면 고르지 마세요. 얼굴을 누르면 빼거나 넣을 수 있어요. 묶음 안의 '떼기'를 누르면 그 얼굴만 따로 떨어져요.", style = MaterialTheme.typography.bodySmall)
+                if (p == null && !failed) Text("묶는 중…")
+                if (failed) Text("옮기지 못했어요. 로그를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
+                if (p != null && p.noSourceAnchors) {
+                    Text("⚠ ${sourceLabel}의 '본인 맞음' 기준 얼굴이 없어서 옮길 수 없어요. 먼저 시기별로 ${sourceLabel}의 확실한 얼굴을 기준 얼굴로 저장한 뒤 다시 해 주세요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (p != null && p.defaultExcluded.isNotEmpty()) {
+                    Text("⚠ 고른 얼굴 중 ${p.defaultExcluded.size}개는 ${sourceLabel}일 수 있어요(기준 얼굴과 많이 닮았거나 기준 얼굴). 처음에는 빼 두었어요. 정말 ${sourceLabel}가 아니라면 그 얼굴을 눌러 포함하세요. 직접 포함한 경우에만 '아님'으로 기억해요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.height(6.dp))
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (p != null) {
+                        val multi = p.groups.filter { !it.singleton }
+                        val singles = p.groups.filter { it.singleton }
+                        items(multi.size) { gi ->
+                            val g = multi[gi]
+                            GroupBlock(g, gi + 1, sourceLabel, p, ex, detached, vm,
+                                onToggle = { id ->
+                                    val nowExcluded = id in ex
+                                    excluded = if (nowExcluded) ex - id else ex + id
+                                    if (nowExcluded && id in p.defaultExcluded) explicit = explicit + id
+                                    if (!nowExcluded) explicit = explicit - id
+                                },
+                                onDetach = { id -> detached = detached + id }
+                            )
+                        }
+                        if (singles.isNotEmpty()) item {
+                            Text("혼자인 얼굴 ${singles.size}명 (각각 따로 옮겨요)", style = MaterialTheme.typography.titleSmall)
+                        }
+                        items(singles.size) { si ->
+                            val g = singles[si]
+                            GroupBlock(g, null, sourceLabel, p, ex, detached, vm,
+                                onToggle = { id ->
+                                    val nowExcluded = id in ex
+                                    excluded = if (nowExcluded) ex - id else ex + id
+                                    if (nowExcluded && id in p.defaultExcluded) explicit = explicit + id
+                                    if (!nowExcluded) explicit = explicit - id
+                                },
+                                onDetach = null
+                            )
+                        }
+                        if (p.unsorted.isNotEmpty()) item {
+                            Text("눈을 못 찾은 얼굴 ${p.unsorted.size}개는 '자동 분류 안 됨'으로 보내요.", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                for (id in p.unsorted) {
+                                    val on = id !in ex
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(Modifier.combinedClickable(onClick = {
+                                            excluded = if (on) ex + id else ex - id
+                                            if (!on && id in p.defaultExcluded) explicit = explicit + id
+                                            if (on) explicit = explicit - id
+                                        }).alpha(if (on) 1f else 0.35f)) { FaceThumb(id, vm, 72.dp) }
+                                        if (!on) Text("뺌", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(enabled = !busy, onClick = onBack) { Text("다시 고르기") }
+                    Button(enabled = !busy && p != null && !p.noSourceAnchors && included.isNotEmpty(), onClick = {
+                        val cur = p ?: return@Button
+                        busy = true
+                        scope.launch {
+                            val groups = cur.groups.map { it.faceIds } + listOf(cur.unsorted)
+                            val r = vm.applyMultiSplit(sourcePersonId, groups, included, explicit.intersect(included))
+                            busy = false
+                            if (r == null) failed = true else onApplied(r)
+                        }
+                    }) { Text("고른 얼굴을 닮은 얼굴끼리 나눠 옮기기 (${included.size}개)") }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GroupBlock(
+    g: FaceIndex.MultiGroup,
+    index: Int?,
+    sourceLabel: String,
+    plan: FaceIndex.MultiSplitPlan,
+    excluded: Set<Long>,
+    detached: Set<Long>,
+    vm: PeopleViewModel,
+    onToggle: (Long) -> Unit,
+    onDetach: ((Long) -> Unit)?
+) {
+    Column {
+        val title = if (index != null) "묶음 $index · ${g.faceIds.size}개" else "혼자인 얼굴"
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        if (g.warnYoung) Text("⚠ ${sourceLabel}의 어릴 때 얼굴이 아닌지 확인하세요", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        if (g.similarExisting.isNotEmpty()) Text("이미 있는 ${g.similarExisting.joinToString(", ") { it.second }}와 닮았어요. 자동으로 합치지는 않아요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (id in g.faceIds) {
+                val on = id !in excluded
+                val risk = plan.risks.firstOrNull { it.faceId == id }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.combinedClickable(onClick = { onToggle(id) }).alpha(if (on) 1f else 0.35f)) {
+                        FaceThumb(id, vm, 72.dp)
+                    }
+                    if (risk?.warn == true) Text(if (on) "${sourceLabel}일 수 있음 · 포함됨" else "${sourceLabel}일 수 있음 · 눌러서 포함", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                    else if (!on) Text("뺌", style = MaterialTheme.typography.labelSmall)
+                    if (onDetach != null && g.faceIds.size > 1) TextButton(onClick = { onDetach(id) }) { Text("떼기") }
+                    if (id in detached) Text("떼어 냄", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun SimilarSplitScreen(
+    sourceLabel: String,
+    plan: FaceIndex.SimilarSplitPlan,
+    vm: PeopleViewModel,
+    onCancel: () -> Unit,
+    onApply: (Set<Long>, Set<Long>) -> Unit
+) {
+    val shown = remember(plan) { plan.prechecked }
+    var checked by remember(plan) { mutableStateOf(shown) }
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Text("${sourceLabel}에 남은 비슷한 얼굴", style = MaterialTheme.typography.titleMedium)
+                if (plan.blockedNoAnchors) {
+                    Text("⚠ ${sourceLabel}의 기준 얼굴이 없어서 비슷한 얼굴을 제안하지 않아요. 먼저 시기별로 기준 얼굴을 저장해 주세요.", color = MaterialTheme.colorScheme.error)
+                } else {
+                    Text("차이가 크고 가까운 시기의 기준 얼굴이 충분한 얼굴만 처음부터 체크했어요. 체크한 얼굴만 옮겨요. 옮긴 얼굴은 기준 얼굴이 되지 않고 '아님'으로도 기억하지 않아요.", style = MaterialTheme.typography.bodySmall)
+                }
+                LazyColumn(Modifier.weight(1f)) {
+                    val all = plan.candidates + plan.ambiguous
+                    items(all, key = { it.faceId }) { x ->
+                        val on = x.faceId in checked
+                        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { checked = if (on) checked - x.faceId else checked + x.faceId }).padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FaceThumb(x.faceId, vm, 64.dp)
+                            Column {
+                                Text(if (on) "✓ 옮김" else "옮기지 않음")
+                                Text("${sourceLabel} ${fmt(x.simSource)} / 묶음 ${fmt(x.simDest)} · ${x.reason}", style = MaterialTheme.typography.labelSmall)
+                                Text("→ 이름 없음 ${x.destPersonId}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    if (all.isEmpty() && !plan.blockedNoAnchors) item { Text("비슷한 얼굴이 없어요.") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onCancel) { Text("나중에") }
+                    Button(enabled = checked.isNotEmpty() && !plan.blockedNoAnchors, onClick = { onApply(checked, shown) }) { Text("체크한 ${checked.size}개 옮기기") }
+                }
+            }
+        }
     }
 }

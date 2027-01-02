@@ -141,6 +141,14 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun confirmAnchors(ids: Set<Long>) = withContext(Dispatchers.IO) { try { faces.confirmFacesAsAnchors(ids) } catch (e: Exception) { AppLogger.e("People", "confirm anchors failed", e); 0 } }
     suspend fun backupFolderBytes() = faces.backupFolderBytes()
+    suspend fun planMultiSplit(sourceId: Long, ids: Set<Long>, detached: Set<Long>) = withContext(Dispatchers.Default) { try { faces.planMultiSplit(sourceId, ids, detached) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split plan failed", e); null } }
+    suspend fun applyMultiSplit(sourceId: Long, groups: List<List<Long>>, included: Set<Long>, explicit: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applyMultiSplit(sourceId, groups, included, explicit) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split apply failed", e); null } }
+    suspend fun planSimilarSplit(sourceId: Long, moveOpId: Long) = withContext(Dispatchers.Default) { try { faces.planSimilarSplit(sourceId, moveOpId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split plan failed", e); null } }
+    suspend fun applySimilarSplit(plan: FaceIndex.SimilarSplitPlan, checked: Set<Long>, shown: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applySimilarSplit(plan, checked, shown) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split apply failed", e); -3 } }
+    suspend fun multiSplitUndoHistory(sourceId: Long) = withContext(Dispatchers.IO) { try { faces.multiSplitUndoHistory(sourceId) } catch (e: Exception) { AppLogger.e("People", "multi split history failed", e); emptyList() } }
+    suspend fun undoMultiSplit(sourceId: Long, opId: Long) = withContext(Dispatchers.IO) { try { faces.undoMultiSplit(sourceId, opId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split undo failed", e); 0 } }
+    suspend fun singletonSplitPersonIds() = withContext(Dispatchers.IO) { try { faces.singletonSplitPersonIds() } catch (e: Exception) { AppLogger.e("People", "singleton list failed", e); emptySet() } }
+
 
     /** 정리 preview (faces that do not fit the person); computed off the main thread. */
     suspend fun planCleanup(personId: Long) = withContext(Dispatchers.Default) { faces.planCleanup(personId) }
@@ -303,6 +311,9 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     var reclassifying by remember { mutableStateOf(false) }
     var showBackups by remember { mutableStateOf(false) }
     var anchorCounts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
+    var singletonIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showSingletons by remember { mutableStateOf(false) }
+    LaunchedEffect(people) { singletonIds = vm.singletonSplitPersonIds() }
     var showLegacy by remember { mutableStateOf(false) }
     var legacyList by remember { mutableStateOf<List<FaceIndex.LegacyConfirmedFace>>(emptyList()) }
     var legacyRefresh by remember { mutableStateOf(0) }
@@ -422,7 +433,8 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(people, key = { it.id }) { p ->
+                    val shownPeople = people.filter { it.id !in singletonIds }
+                    items(shownPeople, key = { it.id }) { p ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.clickable { openPerson = p.id }
@@ -434,6 +446,24 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                             Text("사진 ${p.photoCount}장", style = MaterialTheme.typography.bodySmall)
                             if (p.name != null && !p.isUnsorted && anchorCounts[p.id] == 0) {
                                 Text("기준 얼굴 없음", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    val singles = people.filter { it.id in singletonIds }
+                    if (singles.isNotEmpty()) {
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                            TextButton(onClick = { showSingletons = !showSingletons }) {
+                                Text(if (showSingletons) "혼자인 얼굴 ${singles.size}명 접기" else "혼자인 얼굴 ${singles.size}명 펼치기")
+                            }
+                        }
+                        if (showSingletons) items(singles, key = { "single-${it.id}" }) { p ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.clickable { openPerson = p.id }
+                            ) {
+                                FaceThumb(p.coverFaceId, vm, 88.dp)
+                                Text(PeoplePicker.label(p), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("사진 ${p.photoCount}장", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -785,6 +815,10 @@ fun PersonDetailScreen(
     var showAnchorByYear by remember(person.id) { mutableStateOf(false) }
     var anchorHistoryRefresh by remember { mutableStateOf(0) }
     var fragmentMerge by remember { mutableStateOf<FaceIndex.MergePreviewPlan?>(null) }
+    var multiDone by remember { mutableStateOf<FaceIndex.MultiSplitResult?>(null) }
+    var similarPlan by remember { mutableStateOf<FaceIndex.SimilarSplitPlan?>(null) }
+    var multiUndoRefresh by remember { mutableStateOf(0) }
+    var showMultiUndo by remember { mutableStateOf(false) }
 
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = {
         TopAppBar(
@@ -826,6 +860,8 @@ fun PersonDetailScreen(
                 if (!person.isUnsorted) Column {
                     TextButton(onClick = { showAnchorByYear = true }) { Text("연도별로 기준 얼굴 저장") }
                     if (undoHistory.isNotEmpty()) TextButton(onClick = { showAnchorHistory = true }) { Text("최근 기준 저장 취소 (기록 ${undoHistory.size}회)") }
+                    val multiUndo by produceState(initialValue = emptyList<FaceIndex.MultiUndoInfo>(), person.id, faces, multiUndoRefresh) { value = vm.multiSplitUndoHistory(person.id) }
+                    if (multiUndo.isNotEmpty()) TextButton(onClick = { showMultiUndo = true }) { Text("최근 얼굴 나누기 취소 (기록 ${multiUndo.size}회)") }
                 }
             }
             LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), state = faceGrid, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -999,10 +1035,10 @@ fun PersonDetailScreen(
         AlertDialog(
             onDismissRequest = { splitChoice = false },
             title = { Text("안 맞는 얼굴 정리") },
-            text = { Text("다른 아이를 골라서 빼려면 '다른 아이를 골라서 빼기'를 누르세요. 기준 얼굴로 전체를 확인하면 다른 인물의 '본인 맞음' 얼굴과 비교해 확실히 다른 사람인 얼굴만 보여 줘요. 결과는 모두 선택 해제 상태로 보여 주고, 체크한 얼굴만 옮겨요.") },
+            text = { Text("'${PeoplePicker.label(person)}${subjectParticle(PeoplePicker.label(person))} 아닌 얼굴을 모두 고르기'를 누르면 ${PeoplePicker.label(person)}${subjectParticle(PeoplePicker.label(person))} 아닌 얼굴을 모두 고를 수 있어요. 여러 아이가 섞여도 괜찮아요. ${PeoplePicker.label(person)} 얼굴과 ${PeoplePicker.label(person)}의 어릴 때일 수 있는 얼굴은 고르지 마세요. 기준 얼굴로 전체를 확인하면 다른 인물의 '본인 맞음' 얼굴과 비교해 확실히 다른 사람인 얼굴만 보여 줘요. 결과는 모두 선택 해제 상태로 보여 주고, 체크한 얼굴만 옮겨요.") },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = { splitChoice = false; selecting = true }) { Text("다른 아이를 골라서 빼기 (여러 얼굴 선택)") }
+                    TextButton(onClick = { splitChoice = false; selecting = true }) { Text("${PeoplePicker.label(person)}${subjectParticle(PeoplePicker.label(person))} 아닌 얼굴을 모두 고르기 (여러 얼굴 선택)") }
                     if (all.any { it.id != person.id && !it.isUnsorted && it.name.isNullOrBlank() }) TextButton(onClick = { splitChoice = false; pickSplitTarget = true }) { Text("이미 나눈 이름 없는 인물로 찾기") }
                     TextButton(onClick = {
                         splitChoice = false
@@ -1042,6 +1078,12 @@ fun PersonDetailScreen(
         FaceSelectScreen(
             person = person, vm = vm, onCancel = { selecting = false },
             unnamedTargets = all.filter { it.id != person.id && !it.isUnsorted && it.name.isNullOrBlank() },
+            onMultiApplied = { r ->
+                selecting = false
+                notify("${r.moved}개를 닮은 얼굴끼리 나눠 옮겼어요 (묶음 ${r.groups}개, 혼자인 얼굴 ${r.singletons}명) · 백업 폴더 ${mb(r.backupBytes)}")
+                multiDone = r
+                multiUndoRefresh++
+            },
             onProtectedMove = { ids, into, allowedConfirmed ->
                 selecting = false
                 scope.launch {
@@ -1079,6 +1121,77 @@ fun PersonDetailScreen(
                     else { notify("${r.moved}개를 이름 없음 ${r.newPersonId}에 추가했어요 · 백업 폴더 ${mb(r.backupBytes)}"); createdPerson = r.newPersonId }
                 }
             }
+        )
+    }
+
+    multiDone?.let { done ->
+        AlertDialog(
+            onDismissRequest = { multiDone = null },
+            title = { Text("나눠서 옮겼어요") },
+            text = { Text("${done.moved}개를 옮겼어요. ${PeoplePicker.label(person)}에 남은 비슷한 얼굴을 찾아볼까요? 옮긴 얼굴은 기준 얼굴로 저장되지 않아요.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    multiDone = null
+                    scope.launch {
+                        val sp = vm.planSimilarSplit(person.id, done.opId)
+                        if (sp == null) notify("비슷한 얼굴을 찾지 못했어요. 로그를 확인해 주세요")
+                        else similarPlan = sp
+                    }
+                }) { Text("비슷한 얼굴도 빼기") }
+            },
+            dismissButton = { TextButton(onClick = { multiDone = null }) { Text("나중에") } }
+        )
+    }
+
+    similarPlan?.let { sp ->
+        SimilarSplitScreen(
+            sourceLabel = PeoplePicker.label(person),
+            plan = sp,
+            vm = vm,
+            onCancel = { similarPlan = null },
+            onApply = { checked, shown ->
+                similarPlan = null
+                scope.launch {
+                    val n = vm.applySimilarSplit(sp, checked, shown)
+                    multiUndoRefresh++
+                    notify(when {
+                        n >= 0 -> "${n}개 옮겼어요"
+                        n == -2 -> "백업에 실패해서 옮기지 않았어요"
+                        n == -3 -> "${PeoplePicker.label(person)}의 기준 얼굴이 없어서 옮기지 않았어요. 먼저 기준 얼굴을 저장해 주세요"
+                        else -> "옮기지 못했어요. 다시 확인해 주세요"
+                    })
+                }
+            }
+        )
+    }
+
+    if (showMultiUndo) {
+        val history by produceState(initialValue = emptyList<FaceIndex.MultiUndoInfo>(), person.id, multiUndoRefresh) { value = vm.multiSplitUndoHistory(person.id) }
+        AlertDialog(
+            onDismissRequest = { showMultiUndo = false },
+            title = { Text("최근 얼굴 나누기 취소") },
+            text = {
+                Column {
+                    Text("가장 최근 작업부터 취소할 수 있어요. 취소하면 옮긴 얼굴이 돌아오고, 그때 기억한 '아님'도 지워져요.", style = MaterialTheme.typography.bodySmall)
+                    history.forEachIndexed { i, h ->
+                        val label = if (h.kind == "similar") "비슷한 얼굴 옮기기" else "고른 얼굴 나누기"
+                        TextButton(enabled = i == 0, onClick = {
+                            showMultiUndo = false
+                            scope.launch {
+                                val n = vm.undoMultiSplit(person.id, h.opId)
+                                multiUndoRefresh++
+                                notify(when {
+                                    n > 0 -> "${n}개를 되돌렸어요"
+                                    n == -2 -> "백업에 실패해서 되돌리지 않았어요"
+                                    n == -4 -> "더 최근 작업부터 취소해 주세요"
+                                    else -> "되돌리지 못했어요. 로그를 확인해 주세요"
+                                })
+                            }
+                        }) { Text("$label · 얼굴 ${h.faces}개" + if (i == 0) "" else " (최근 작업 먼저)") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMultiUndo = false }) { Text("닫기") } }
         )
     }
 
