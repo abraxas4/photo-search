@@ -155,7 +155,10 @@ class V1035FixesTest {
         assertEquals(1, lines(second.opId))
         assertEquals(2, fi.undoMultiSplit(dong, first.opId))
         repeat(2) { fi.multiSplitUndoHistory(dong) }
-        assertEquals(1, lines(second.opId))
+        assertEquals(2, lines(second.opId))
+        assertEquals(1, com.photosearch.utils.AppLogger.getLogContent().lines().count {
+            it.contains("op " + second.opId + ": marked skipped (2)")
+        })
 
         // A different record gets its own single log, even when undo itself detects it first.
         val third = split(dong, face(N, dong), face(N, dong))
@@ -164,7 +167,7 @@ class V1035FixesTest {
         db.faceDao().setFacePerson(e, elsewhere)
         assertEquals(2, fi.undoMultiSplit(dong, third.opId))
         fi.multiSplitUndoHistory(dong)
-        assertEquals(1, lines(fourth.opId))
-        assertEquals(1, lines(second.opId))
+        assertEquals(2, lines(fourth.opId))
+        assertEquals(2, lines(second.opId))
     }
 }

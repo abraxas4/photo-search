@@ -41,7 +41,8 @@ fun FaceSelectScreen(
     onSaveAnchors: (Set<Long>) -> Unit,
     unnamedTargets: List<PersonSummary>,
     onProtectedMove: ((Set<Long>, Long?, Set<Long>) -> Unit)? = null,
-    onMultiApplied: ((FaceIndex.MultiSplitResult) -> Unit)? = null
+    onMultiApplied: ((FaceIndex.MultiSplitResult) -> Unit)? = null,
+    onAddExistingApplied: ((FaceIndex.MultiSplitResult, PersonSummary) -> Unit)? = null
 ) {
     var ordered by remember(person.id) { mutableStateOf<List<FaceEntity>?>(null) }
     var selected by remember(person.id) { mutableStateOf(emptySet<Long>()) }
@@ -160,17 +161,40 @@ fun FaceSelectScreen(
         )
     }
     confirm?.let { (ids, into) ->
-        val chosen = (ordered ?: emptyList()).filter { it.id in ids }
-        SplitConfirmScreen(
-            sourcePersonId = person.id,
-            sourceLabel = PeoplePicker.label(person), faces = chosen, vm = vm, intoExisting = into != null,
-            onBack = { excluded -> backToSelection(excluded, if (into == null) "move-new" else "move-existing"); confirm = null },
-            onConfirm = { finalIds, allowedConfirmed ->
+        val target = unnamedTargets.firstOrNull { it.id == into }
+        if (target != null) {
+            MultiSplitConfirmScreen(
+                sourcePersonId = person.id,
+                sourceLabel = PeoplePicker.label(person),
+                faceIds = ids,
+                vm = vm,
+                initialDetached = multiDetached,
+                initialExcluded = multiExcluded,
+                initialExplicit = multiExplicit,
+                reselected = multiReselected,
+                targetPersonId = target.id,
+                targetLabel = PeoplePicker.label(target),
+                onBackDetails = { reasons, warned ->
+                    multiReasons = reasons
+                    multiWarned = warned
+                },
+                onBack = { excluded, detached, explicit ->
+                    multiDetached = detached
+                    multiExplicit = explicit
+                    multiExcluded = excluded
+                    multiReselected = emptySet()
+                    backToSelection(excluded, "add-existing")
+                    confirm = null
+                },
+                onApplied = { r -> confirm = null; onAddExistingApplied?.invoke(r, target) }
+            )
+        } else {
+            LaunchedEffect(confirm) {
+                AppLogger.w("People", "FACE_ADD_EXISTING_TARGET_CHANGED: source ${person.id} target $into is no longer available; returned to selection")
+                selectionNotice = FaceIndex.MultiMoveFailure.TARGET_CHANGED.message
                 confirm = null
-                if (onProtectedMove != null) onProtectedMove(finalIds, into, allowedConfirmed)
-                else if (into == null) onNewPerson(finalIds) else onAddToExisting(finalIds, into)
             }
-        )
+        }
     }
     if (pickExisting) {
         AlertDialog(
@@ -635,6 +659,25 @@ fun multiRiskReason(risk: FaceIndex.MultiFaceRisk, sourceLabel: String): String 
     return if (reasons.isEmpty()) "${sourceLabel}일 수 있음" else reasons.joinToString(" · ")
 }
 
+/** One summary of excluded faces: counts and face ids grouped by the kind of reason. */
+fun multiExclusionLogSummary(plan: FaceIndex.MultiSplitPlan, ids: Collection<Long>): String {
+    val groups = LinkedHashMap<String, MutableList<Long>>()
+    val risks = plan.risks.associateBy { it.faceId }
+    val limit = com.photosearch.utils.Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM
+    for (id in ids) {
+        val r = risks[id]
+        val similar = r != null && !r.simSource.isNaN() && r.simSource >= limit
+        val kind = when {
+            r == null || !r.warn -> "manual"
+            r.confirmedAnchor && similar -> "previouslyConfirmed+similar"
+            r.confirmedAnchor -> "previouslyConfirmed"
+            else -> "similar"
+        }
+        groups.getOrPut(kind) { ArrayList() }.add(id)
+    }
+    return groups.entries.joinToString("; ") { (kind, list) -> "$kind=${list.size} $list" }
+}
+
 fun FaceIndex.MultiSplitPlan.exclusionReasons(excluded: Set<Long>, sourceLabel: String): Map<Long, String> =
     excluded.intersect(selected.toSet()).associateWith { id ->
         val risk = risks.firstOrNull { it.faceId == id }
@@ -652,6 +695,8 @@ fun MultiSplitConfirmScreen(
     initialExcluded: Set<Long>? = null,
     initialExplicit: Set<Long> = emptySet(),
     reselected: Set<Long> = emptySet(),
+    targetPersonId: Long? = null,
+    targetLabel: String? = null,
     onBackDetails: (reasons: Map<Long, String>, warned: Set<Long>) -> Unit = { _, _ -> },
     onBack: (excluded: Set<Long>, detached: Set<Long>, explicit: Set<Long>) -> Unit,
     onApplied: (FaceIndex.MultiSplitResult) -> Unit
@@ -688,11 +733,9 @@ fun MultiSplitConfirmScreen(
             val initial = next.initialExclusions(excluded, explicit, reselected)
             excluded = initial.first
             explicit = initial.second
-            for (id in next.defaultExcluded) {
-                if (id in initial.first) {
-                    val risk = next.risks.first { it.faceId == id }
-                    AppLogger.i("People", "FACE_MULTI_SPLIT_WARNED_KEPT_EXCLUDED: source $sourcePersonId face $id: ${multiRiskReason(risk, sourceLabel)}; reselected=${id in reselected}; remains excluded until the user taps '포함' on the confirmation screen")
-                }
+            val keptWarned = next.defaultExcluded.intersect(initial.first)
+            if (keptWarned.isNotEmpty()) {
+                AppLogger.i("People", "FACE_MULTI_SPLIT_WARNED_KEPT_EXCLUDED: source $sourcePersonId target=$targetPersonId: ${keptWarned.size} faces remain excluded until the user taps '포함' on the confirmation screen; ${multiExclusionLogSummary(next, keptWarned)}; reselected=${keptWarned.intersect(reselected)}")
             }
             initialPlanDone = true
         }
@@ -715,11 +758,11 @@ fun MultiSplitConfirmScreen(
         if (current != null) {
             val reasons = current.exclusionReasons(e, sourceLabel)
             onBackDetails(reasons, e.intersect(current.defaultExcluded))
-            for ((id, reason) in reasons) {
-                AppLogger.i("People", "FACE_MULTI_SPLIT_SELECTION_REASON: source $sourcePersonId face $id: deselected on the selection screen; $reason")
+            if (reasons.isNotEmpty()) {
+                AppLogger.i("People", "FACE_MULTI_SPLIT_SELECTION_REASON: source $sourcePersonId: ${reasons.size} faces deselected on the selection screen; ${multiExclusionLogSummary(current, reasons.keys)}")
             }
         } else {
-            onBackDetails(emptyMap(), emptySet())
+            AppLogger.i("People", "FACE_MULTI_SPLIT_SELECTION_REASON_KEPT: source $sourcePersonId: confirmation closed before planning finished; previous deselection reasons kept")
         }
         onBack(e, d, explicitNow)
     }
@@ -729,8 +772,16 @@ fun MultiSplitConfirmScreen(
     Dialog(onDismissRequest = { if (!busy) leaveConfirmation(ex, detached, explicit) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(12.dp)) {
-                Text("${sourceLabel}${subjectParticle(sourceLabel)} 아닌 얼굴 확인 (${included.size}개 옮김)", style = MaterialTheme.typography.titleMedium)
-                Text("고른 얼굴은 닮은 얼굴끼리 자동으로 나눠 각각 새 인물로 옮겨요. ${sourceLabel}의 어릴 때일 수 있으면 고르지 마세요. 얼굴을 누르면 빼거나 넣을 수 있어요. 길게 누르면 크게 봐요. 묶음 안의 '떼기'를 누르면 그 얼굴만 따로 떨어져요.", style = MaterialTheme.typography.bodySmall)
+                if (targetPersonId != null) {
+                    Text("$targetLabel 아이에게 추가하기 (${included.size}개 옮김)", style = MaterialTheme.typography.titleMedium)
+                    Text("포함한 얼굴은 모두 $targetLabel 한 아이에게 추가돼요. 여러 묶음이 있으면 서로 다른 아이일 수 있으니 확인하세요. 옮기기 전에 자동으로 백업하고, '최근 얼굴 나누기 취소'로 되돌릴 수 있어요. 얼굴을 누르면 빼거나 넣을 수 있어요. 길게 누르면 크게 봐요.", style = MaterialTheme.typography.bodySmall)
+                    if (p != null && p.groups.count { g -> g.faceIds.any { it !in ex } } > 1) {
+                        Text("⚠ 서로 다른 묶음의 얼굴이 함께 $targetLabel 아이에게 추가돼요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    Text("${sourceLabel}${subjectParticle(sourceLabel)} 아닌 얼굴 확인 (${included.size}개 옮김)", style = MaterialTheme.typography.titleMedium)
+                    Text("고른 얼굴은 닮은 얼굴끼리 자동으로 나눠 각각 새 인물로 옮겨요. ${sourceLabel}의 어릴 때일 수 있으면 고르지 마세요. 얼굴을 누르면 빼거나 넣을 수 있어요. 길게 누르면 크게 봐요. 묶음 안의 '떼기'를 누르면 그 얼굴만 따로 떨어져요.", style = MaterialTheme.typography.bodySmall)
+                }
                 if (planning) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.size(28.dp))
@@ -778,7 +829,7 @@ fun MultiSplitConfirmScreen(
                             )
                         }
                         if (singles.isNotEmpty()) item {
-                            Text("혼자인 얼굴 ${singles.size}명 (각각 따로 옮겨요)", style = MaterialTheme.typography.titleSmall)
+                            Text(if (targetPersonId != null) "혼자인 얼굴 ${singles.size}명" else "혼자인 얼굴 ${singles.size}명 (각각 따로 옮겨요)", style = MaterialTheme.typography.titleSmall)
                         }
                         items(singles.size) { si ->
                             val g = singles[si]
@@ -833,14 +884,14 @@ fun MultiSplitConfirmScreen(
                         scope.launch {
                             val groups = cur.groups.map { it.faceIds } + listOf(cur.unsorted)
                             val report = FaceIndex.MultiMoveFailureReport()
-                            val r = vm.applyMultiSplit(sourcePersonId, groups, included, explicit.intersect(included), youngConfirmed, report)
+                            val r = vm.applyMultiSplit(sourcePersonId, groups, included, explicit.intersect(included), youngConfirmed, report, targetPersonId)
                             busy = false
                             if (r == null) {
                                 failure = report.value
                                 AppLogger.w("People", "FACE_MULTI_SPLIT_MOVE_FAILED: source $sourcePersonId: ${report.value.name}")
                             } else onApplied(r)
                         }
-                    }) { Text(if (planning) "묶는 중…" else "고른 얼굴을 닮은 얼굴끼리 나눠 옮기기 (${included.size}개)") }
+                    }) { Text(if (planning) "묶는 중…" else if (targetPersonId != null) "$targetLabel 아이에게 추가하기 (${included.size}개)" else "고른 얼굴을 닮은 얼굴끼리 나눠 옮기기 (${included.size}개)") }
                 }
             }
         }

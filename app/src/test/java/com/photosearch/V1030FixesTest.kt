@@ -162,7 +162,7 @@ class V1030FixesTest {
         assertEquals(existing, dao.getFace(dongFace)!!.personId)
 
         val ui = src("ui/FaceSplitUi.kt")
-        assertTrue(ui.contains("backToSelection(excluded, if (into == null) \"move-new\" else \"move-existing\")"))
+        assertTrue(ui.contains("backToSelection(excluded, \"add-existing\")"))
         assertTrue(ui.contains("sourcePersonId = person.id"))
         assertTrue(src("ui/PeopleScreen.kt").contains("vm.splitFacesProtected(person.id, ids, into, allowedConfirmed)"))
     }

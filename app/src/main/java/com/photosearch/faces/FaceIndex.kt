@@ -2142,7 +2142,8 @@ class FaceIndex private constructor(private val context: Context) {
         GROUPING("얼굴을 묶지 못했어요. 로그를 확인해 주세요."),
         BACKUP("백업에 실패해서 얼굴을 옮기지 않았어요. 저장 공간을 확인한 뒤 다시 시도해 주세요."),
         MOVE("얼굴을 옮기지 못했어요. 얼굴 상태가 바뀌었거나 오류가 생겼을 수 있어요. 다시 확인해 주세요."),
-        NO_ANCHORS("기준 얼굴이 없어서 얼굴을 옮기지 않았어요. 먼저 기준 얼굴을 저장해 주세요.")
+        NO_ANCHORS("기준 얼굴이 없어서 얼굴을 옮기지 않았어요. 먼저 기준 얼굴을 저장해 주세요."),
+        TARGET_CHANGED("추가할 아이의 상태가 바뀌어서 얼굴을 옮기지 않았어요. 다시 골라 주세요.")
     }
 
     class MultiMoveFailureReport {
@@ -2407,11 +2408,20 @@ class FaceIndex private constructor(private val context: Context) {
         included: Set<Long>,
         explicitlyIncludedWarned: Set<Long>,
         youngConfirmed: Set<Long> = emptySet(),
-        failure: MultiMoveFailureReport? = null
+        failure: MultiMoveFailureReport? = null,
+        existingTargetId: Long? = null
     ): MultiSplitResult? = withEditLock {
         failure?.report(MultiMoveFailure.MOVE)
         val source = dao.getPerson(sourceId) ?: return@withEditLock null
         if (source.unsorted == 1 || included.isEmpty()) return@withEditLock null
+        if (existingTargetId != null) {
+            val target = dao.getPerson(existingTargetId)
+            if (target == null || target.id == sourceId || target.unsorted == 1 || !target.name.isNullOrBlank()) {
+                AppLogger.w("FaceIndex", "FACE_ADD_EXISTING_TARGET_CHANGED: source $sourceId target $existingTargetId is missing, unsorted, the same person, or named; nothing moved")
+                failure?.report(MultiMoveFailure.TARGET_CHANGED)
+                return@withEditLock null
+            }
+        }
         val anchors = anchorSets()
         val srcAnchors = anchors.byPerson[sourceId] ?: emptyList()
         if (Limits.FACE_MULTI_SPLIT_BLOCK_WITHOUT_SOURCE_ANCHORS && srcAnchors.isEmpty()) {
@@ -2430,7 +2440,8 @@ class FaceIndex private constructor(private val context: Context) {
             }
             if (young) youngFaceIds.addAll(g)
         }
-        if (backupBeforeFaceEdit("face_multi_split") == null) {
+        val backupReason = if (existingTargetId != null) "face_add_existing" else "face_multi_split"
+        if (backupBeforeFaceEdit(backupReason) == null) {
             AppLogger.w("FaceIndex", "FACE_MULTI_SPLIT_BACKUP_FAILED: person $sourceId: backup failed; nothing moved")
             failure?.report(MultiMoveFailure.BACKUP)
             return@withEditLock null
@@ -2474,7 +2485,8 @@ class FaceIndex private constructor(private val context: Context) {
                     members.add(f)
                 }
                 if (members.isEmpty()) continue
-                val pid = dao.insertPerson(PersonEntity(createdAt = now))
+                val pid = existingTargetId ?: dao.insertPerson(PersonEntity(createdAt = now))
+                val beforeGroup = recs.size
                 for (f in members) {
                     val warned = f.confirmed == 1 || f.id in anchors.anchorIds || (isEvidence(f) && FaceSplitMath.topKMean(FaceClustering.fromBytes(f.embedding), srcAnchors) >= Limits.FACE_MULTI_SPLIT_SOURCE_WARN_SIM)
                     if (warned && f.id !in explicitlyIncludedWarned) {
@@ -2487,8 +2499,10 @@ class FaceIndex private constructor(private val context: Context) {
                     moveOne(f, pid, learn = !youngGroup)
                     placed.add(f.id)
                 }
-                val movedIds = recs.filter { it.newPerson == pid }.map { it.faceId }
-                if (movedIds.isEmpty()) {
+                val movedIds = recs.subList(beforeGroup, recs.size).map { it.faceId }
+                if (existingTargetId != null) {
+                    // Recorded once after all groups; the existing person is never deleted by undo.
+                } else if (movedIds.isEmpty()) {
                     dao.deletePerson(pid)
                 } else {
                     val singleton = movedIds.size == 1
@@ -2512,8 +2526,12 @@ class FaceIndex private constructor(private val context: Context) {
                 }
             }
             if (recs.isNotEmpty()) {
+                if (existingTargetId != null) {
+                    val added = recs.filter { it.newPerson == existingTargetId }.map { it.faceId }
+                    if (added.isNotEmpty()) persons.add(MultiPersonRec(existingTargetId, false, added, false))
+                }
                 refreshPhotos(uris)
-                opId = insertMultiOp(sourceId, "move", 0L, recs, persons)
+                opId = insertMultiOp(sourceId, if (existingTargetId != null) "add_existing" else "move", 0L, recs, persons)
             }
         }
         if (recs.isEmpty()) {
@@ -2523,7 +2541,7 @@ class FaceIndex private constructor(private val context: Context) {
         clustering = null
         planCache = null
         val bytes = java.io.File(context.filesDir, DbBackup.BACKUP_DIR).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
-        AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_APPLY: person $sourceId op $opId: moved=${recs.size}, groups=${persons.count { !it.singleton }}, singletons=${persons.count { it.singleton }}, unsorted=$unsortedMoved, learned '아님' +$learned, skipped=$skipped, youngWarningNotLearned=$youngSkippedLearn, confirmed as anchors +0; backup folder $bytes bytes")
+        AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_APPLY: person $sourceId op $opId: moved=${recs.size}, groups=${persons.count { !it.singleton }}, singletons=${persons.count { it.singleton }}, unsorted=$unsortedMoved, learned '아님' +$learned, skipped=$skipped, youngWarningNotLearned=$youngSkippedLearn, confirmed as anchors +0; existingTarget=$existingTargetId; backup folder $bytes bytes")
         MultiSplitResult(opId, recs.size, persons.count { !it.singleton }, persons.count { it.singleton }, unsortedMoved, learned, skipped, bytes, persons.map { it.personId })
     }
 
@@ -2716,8 +2734,8 @@ class FaceIndex private constructor(private val context: Context) {
     private val loggedSkippedUndo = HashSet<String>()
 
     /** Logs a skipped undo record only once while the app process runs. */
-    private fun logSkippedUndo(sourceId: Long, op: MultiOp, detail: String) {
-        val key = "$sourceId:${op.id}:${op.createdAt}"
+    private fun logSkippedUndo(sourceId: Long, op: MultiOp, detail: String, event: String = "empty") {
+        val key = "$sourceId:${op.id}:${op.createdAt}:$event"
         synchronized(loggedSkippedUndo) {
             if (loggedSkippedUndo.add(key)) AppLogger.i("FaceIndex", "FACE_MULTI_SPLIT_UNDO_SKIPPED: person $sourceId op ${op.id}: $detail")
         }
@@ -2797,7 +2815,7 @@ class FaceIndex private constructor(private val context: Context) {
                 sqlDb().execSQL("UPDATE multi_split_ops SET undone = 1 WHERE id = ?", arrayOf<Any>(op.id))
                 for (newer in newerEmpty) {
                     sqlDb().execSQL("UPDATE multi_split_ops SET undone = 2 WHERE id = ?", arrayOf<Any>(newer.id))
-                    logSkippedUndo(sourceId, newer, "marked skipped (2), not undone; 0 faces restored from it")
+                    logSkippedUndo(sourceId, newer, "marked skipped (2), not undone; 0 faces restored from it", event = "marked")
                 }
             }
         }

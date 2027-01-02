@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.abraxas4.photosearch"
         minSdk = 29
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.0.35"
+        versionCode = 37
+        versionName = "1.0.36"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

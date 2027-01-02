@@ -144,7 +144,7 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun planMultiSplit(sourceId: Long, ids: Set<Long>, detached: Set<Long>, onProgress: ((Float) -> Unit)? = null) = withContext(Dispatchers.Default) { try { faces.planMultiSplit(sourceId, ids, detached, onProgress) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split plan failed", e); null } }
     fun detachPreview(plan: FaceIndex.MultiSplitPlan, faceId: Long) = faces.detachPreview(plan, faceId)
     suspend fun detachMultiSplit(sourceId: Long, ids: Set<Long>, detached: Set<Long>) = withContext(Dispatchers.Default) { try { faces.detachMultiSplit(sourceId, ids, detached) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split detach failed", e); null } }
-    suspend fun applyMultiSplit(sourceId: Long, groups: List<List<Long>>, included: Set<Long>, explicit: Set<Long>, youngConfirmed: Set<Long> = emptySet(), failure: FaceIndex.MultiMoveFailureReport? = null) = withContext(Dispatchers.IO) { try { faces.applyMultiSplit(sourceId, groups, included, explicit, youngConfirmed, failure) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split apply failed", e); null } }
+    suspend fun applyMultiSplit(sourceId: Long, groups: List<List<Long>>, included: Set<Long>, explicit: Set<Long>, youngConfirmed: Set<Long> = emptySet(), failure: FaceIndex.MultiMoveFailureReport? = null, existingTargetId: Long? = null) = withContext(Dispatchers.IO) { try { faces.applyMultiSplit(sourceId, groups, included, explicit, youngConfirmed, failure, existingTargetId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split apply failed", e); null } }
     suspend fun planSimilarSplit(sourceId: Long, moveOpId: Long) = withContext(Dispatchers.Default) { try { faces.planSimilarSplit(sourceId, moveOpId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split plan failed", e); null } }
     suspend fun applySimilarSplit(plan: FaceIndex.SimilarSplitPlan, checked: Set<Long>, shown: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applySimilarSplit(plan, checked, shown) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split apply failed", e); -5 } }
     suspend fun multiSplitUndoHistory(sourceId: Long) = withContext(Dispatchers.IO) { try { faces.multiSplitUndoHistory(sourceId) } catch (e: Exception) { AppLogger.e("People", "multi split history failed", e); emptyList() } }
@@ -1099,6 +1099,12 @@ fun PersonDetailScreen(
                 multiDone = r
                 multiUndoRefresh++
             },
+            onAddExistingApplied = { r, target ->
+                selecting = false
+                notify("${r.moved}개를 ${PeoplePicker.label(target)}에 추가했어요 · 백업 폴더 ${mb(r.backupBytes)} · '최근 얼굴 나누기 취소'로 되돌릴 수 있어요" + if (r.skipped > 0) " · ${r.skipped}개는 옮기지 않았어요" else "")
+                createdPerson = target.id
+                multiUndoRefresh++
+            },
             onProtectedMove = { ids, into, allowedConfirmed ->
                 selecting = false
                 scope.launch {
@@ -1192,7 +1198,7 @@ fun PersonDetailScreen(
                     Text("가장 최근 작업부터 취소할 수 있어요. 취소하면 옮긴 얼굴이 돌아오고, 그때 기억한 '아님'도 지워져요.", style = MaterialTheme.typography.bodySmall)
                     val firstUndoable = history.firstOrNull { !it.nothingToUndo }?.opId
                     history.forEach { h ->
-                        val label = if (h.kind == "similar") "비슷한 얼굴 옮기기" else "고른 얼굴 나누기"
+                        val label = when (h.kind) { "similar" -> "비슷한 얼굴 옮기기"; "add_existing" -> "이전 아이에게 추가"; else -> "고른 얼굴 나누기" }
                         TextButton(enabled = h.opId == firstUndoable, onClick = {
                             showMultiUndo = false
                             scope.launch {
