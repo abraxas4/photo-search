@@ -1087,7 +1087,8 @@ class FaceIndex private constructor(private val context: Context) {
         var anchorsCount = 0
         var skippedNoAnchor = 0
         for (p in persons) {
-            if (p.unsorted == 1 || p.name.isNullOrBlank()) continue
+            // v1.0.25: unnamed persons (e.g. a split-off "이름 없음 N") with confirmed anchors are references too.
+            if (p.unsorted == 1) continue
             val confirmedAll = allFaces.filter { it.personId == p.id && it.confirmed == 1 && it.aligned == 1 }
             // v1.0.19: orphaned confirmed faces (not re-detected) and faces confirmed only because they were
             // excluded from a move in v1.0.16/17 (provenance MOVE_EXCLUDED_CONFIRMED, never confirmed by hand later)
@@ -1113,11 +1114,16 @@ class FaceIndex private constructor(private val context: Context) {
                 continue
             }
             anchoredNamedIds.add(p.id)
-            anchorsPerPerson[p.id] = p.name to confirmed.size
+            anchorsPerPerson[p.id] = (p.name ?: "") to confirmed.size
             anchorsCount += confirmed.size
             ref.put(p.id, true, confirmed.map { FaceClustering.fromBytes(it.embedding) })
             rejects[p.id]?.let { rs -> ref.setRejects(p.id, rs.map { FaceClustering.fromBytes(it.embedding) }) }
         }
+        // v1.0.25: same anchor rule as the split cleanup (anchorSets); logged if the two ever disagree.
+        val sharedAnchors = anchorSets()
+        val sharedCount = sharedAnchors.byPerson.values.sumOf { it.size }
+        if (sharedCount != anchorsCount) AppLogger.w("FaceIndex", "FACE_ANCHOR_RULE_MISMATCH: reclassify anchors=$anchorsCount, shared anchorSets=$sharedCount")
+        else AppLogger.i("FaceIndex", "FACE_ANCHOR_RULE_SHARED: reclassify uses the same anchor rule as split cleanup (anchors=$anchorsCount, unnamed anchored persons=${anchoredNamedIds.count { personMap[it]?.name.isNullOrBlank() }})")
         val deferredIds = dao.getDeferredMoveFaceIds().toHashSet()
         val changes = ArrayList<ReclassifyChange>()
         var kept = 0
@@ -1151,7 +1157,7 @@ class FaceIndex private constructor(private val context: Context) {
             val d = ref.decide(e)
             val secSim = d.secondBestSim.takeIf { !it.isNaN() }
             when {
-                d.kind == FaceClustering.Kind.AUTO_ASSIGN && d.clusterId != null && d.clusterId != f.personId -> {
+                (d.kind == FaceClustering.Kind.AUTO_ASSIGN || (d.kind == FaceClustering.Kind.JOIN && d.clusterId != null && d.clusterId in anchoredNamedIds)) && d.clusterId != null && d.clusterId != f.personId -> {
                     val toP = personMap[d.clusterId]
                     changes.add(ReclassifyChange(f.id, f.photoUri, f.personId, cur.name, d.clusterId, toP?.name, d.bestSim, secSim, d.secondBestClusterId, isDeferredMove = isDeferred))
                     moves++
@@ -1321,5 +1327,311 @@ class FaceIndex private constructor(private val context: Context) {
             for (pid in touched) deleteIfEmptyUnnamed(pid)
         }
         if (n > 0) AppLogger.i("FaceIndex", "FACES_PHOTO_DELETED: $n faces of ${uris.size} deleted photos removed")
+    }
+
+    // ======================= v1.0.25: face split (multi-select -> new unnamed person) and anchor-based cleanup =======================
+
+    data class SplitCandidate(
+        val faceId: Long,
+        val photoUri: String,
+        val simSource: Float,
+        val simTarget: Float,
+        val simOther: Float,
+        val otherPersonId: Long?,
+        val destPersonId: Long?,
+        val year: Int?,
+        val reason: String
+    ) {
+        val margin: Float get() = if (simSource.isNaN()) simTarget else simTarget - simSource
+    }
+
+    data class SplitPlan(
+        val sourceId: Long,
+        val targetId: Long?,
+        val proposed: List<SplitCandidate>,
+        /** Proposed, but the source score is below FACE_AUTO_ASSIGN_SIM: "기준에도 없는 모습". Shown separately, unchecked. */
+        val notInAnchors: List<SplitCandidate>,
+        val ambiguous: List<SplitCandidate>,
+        val sourceAnchorCount: Int,
+        val targetAnchorCount: Int,
+        val anchorYears: Map<Int, Int>,
+        val unknownYearAnchors: Int,
+        val missingYears: List<Int>,
+        val needsSourceAnchors: Boolean,
+        val needsTargetAnchors: Boolean,
+        val revision: Long
+    ) {
+        val isGeneral: Boolean get() = targetId == null
+    }
+
+    data class SplitCreateResult(val newPersonId: Long, val moved: Int, val learned: Int, val backupBytes: Long)
+
+    private class AnchorSets(val byPerson: Map<Long, List<FloatArray>>, val anchorIds: Set<Long>)
+
+    /** v1.0.25: ONE anchor rule shared by the split cleanup, the general cleanup and planReclassify. */
+    private suspend fun anchorSets(): AnchorSets {
+        val moveExcluded = dao.getMoveExcludedConfirmedFaceIds().toHashSet()
+        val legacy = dao.getLegacyConfirmedFaceIds().toHashSet()
+        val persons = dao.getAllPersons().filter { it.unsorted == 0 }.associateBy { it.id }
+        val anchors = HashMap<Long, MutableList<FloatArray>>()
+        val ids = HashSet<Long>()
+        for (f in dao.getAllFaces()) {
+            if (f.personId !in persons) continue
+            if (f.confirmed != 1 || f.aligned != 1 || f.orphaned != 0) continue
+            if (f.id in moveExcluded || f.id in legacy) continue
+            anchors.getOrPut(f.personId) { ArrayList() }.add(FaceClustering.fromBytes(f.embedding))
+            ids.add(f.id)
+        }
+        return AnchorSets(anchors, ids)
+    }
+
+    private suspend fun yearOf(uri: String, cache: HashMap<String, Int?>): Int? {
+        if (cache.containsKey(uri)) return cache[uri]
+        val p = db.photoDao().getPhotoByUri(uri)
+        val t = p?.dateTaken ?: p?.dateModified
+        val y = if (t == null || t <= 0L) null else java.util.Calendar.getInstance().apply { timeInMillis = t }.get(java.util.Calendar.YEAR)
+        cache[uri] = y
+        return y
+    }
+
+    private suspend fun backupBeforeFaceEdit(reason: String): Long? {
+        val res = DbBackup.backupOpenDatabase(context, db, reason)
+        if (res is DbBackup.BackupResult.Failed) {
+            AppLogger.e("FaceIndex", "FACE_DB_BACKUP_ABORT: $reason aborted because DB backup failed: ${res.reason}")
+            return null
+        }
+        val bytes = java.io.File(context.filesDir, DbBackup.BACKUP_DIR).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        AppLogger.i("FaceIndex", "FACE_EDIT_BACKUP: backup before $reason done (${res.javaClass.simpleName}); backup folder total $bytes bytes")
+        return bytes
+    }
+
+    /** Total size of the backup folder (shown to the user after edits that create a backup). */
+    suspend fun backupFolderBytes(): Long = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        java.io.File(context.filesDir, DbBackup.BACKUP_DIR).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+    }
+
+    /**
+     * (a) Moves the faces the user selected on [sourceId] into ONE unnamed person (new, or [intoPersonId] if given).
+     * Selected faces become confirmed anchors of that person and are learned as '아님' for the source.
+     * Unselected faces stay and are not learned. Returns null if the backup failed or nothing could be moved.
+     */
+    suspend fun splitFacesToNewPerson(sourceId: Long, faceIds: Set<Long>, intoPersonId: Long? = null): SplitCreateResult? = mutex.withLock {
+        val source = dao.getPerson(sourceId) ?: return@withLock null
+        if (source.unsorted == 1 || faceIds.isEmpty()) return@withLock null
+        val backupBytes = backupBeforeFaceEdit("face_split") ?: return@withLock null
+        val c = clusters()
+        val now = System.currentTimeMillis()
+        var targetId = -1L
+        var moved = 0
+        var learned = 0
+        val uris = HashSet<String>()
+        runInTransaction {
+            targetId = intoPersonId?.takeIf { it != sourceId && dao.getPerson(it)?.unsorted == 0 }
+                ?: dao.insertPerson(PersonEntity(createdAt = now))
+            for (id in faceIds) {
+                val f = dao.getFace(id) ?: continue
+                if (f.personId != sourceId) {
+                    AppLogger.w("FaceIndex", "FACE_SPLIT_STALE: face $id is no longer on person $sourceId; skipped")
+                    continue
+                }
+                cacheSubtract(c, f)
+                dao.setFacePerson(f.id, targetId)
+                dao.setConfirmed(f.id)
+                if (f.orphaned == 1) dao.clearFaceOrphaned(f.id)
+                if (f.aligned == 1) { inCache.add(f.id); c.add(targetId, FaceClustering.fromBytes(f.embedding)) }
+                if (learnReject(c, sourceId, f, now)) learned++
+                forgetReject(targetId, f)
+                recordAssignmentForFace(f, targetId, source = "manual", path = "SPLIT_SELECTED", bestSim = Float.NaN, secondBestSim = Float.NaN, secondBestPersonId = sourceId, now = now)
+                uris.add(f.photoUri)
+                moved++
+            }
+            if (moved == 0) {
+                if (intoPersonId == null) dao.deletePerson(targetId)
+            } else {
+                reloadRejects(c, targetId)
+                refreshPhotos(uris)
+            }
+        }
+        if (moved == 0) {
+            AppLogger.w("FaceIndex", "FACE_SPLIT_CREATE: nothing moved from person $sourceId (${faceIds.size} selected)")
+            return@withLock null
+        }
+        deleteIfEmptyUnnamed(sourceId)
+        AppLogger.i("FaceIndex", "FACE_SPLIT_CREATE: person $sourceId -> unnamed person $targetId: moved $moved of ${faceIds.size} selected, confirmed as anchors of $targetId, source '아님' +$learned; unselected faces unchanged and not learned; backup folder $backupBytes bytes")
+        SplitCreateResult(targetId, moved, learned, backupBytes)
+    }
+
+    private class Scored(val f: FaceEntity, val a: Float, val b: Float, val other: Float, val otherId: Long?, val dest: Long, val year: Int?)
+
+    private suspend fun scoreFaces(sourceId: Long, targetId: Long?, anchors: AnchorSets): List<Scored> {
+        val years = HashMap<String, Int?>()
+        val src = anchors.byPerson[sourceId] ?: emptyList()
+        val out = ArrayList<Scored>()
+        for (f in dao.getFacesForPerson(sourceId)) {
+            if (f.confirmed == 1 || f.aligned != 1 || f.orphaned != 0) continue
+            val e = FaceClustering.fromBytes(f.embedding)
+            val a = FaceSplitMath.topKMean(e, src)
+            var bestOther = Float.NaN
+            var bestOtherId: Long? = null
+            var bestTarget = Float.NaN
+            var bestTargetId: Long? = null
+            for ((pid, list) in anchors.byPerson) {
+                if (pid == sourceId || list.isEmpty()) continue
+                val s = FaceSplitMath.topKMean(e, list)
+                if (targetId != null) {
+                    if (pid == targetId) { bestTarget = s; bestTargetId = pid; continue }
+                }
+                if (bestOther.isNaN() || s > bestOther) { bestOther = s; bestOtherId = pid }
+            }
+            if (targetId == null) { bestTarget = bestOther; bestTargetId = bestOtherId }
+            out.add(Scored(f, a, bestTarget, if (targetId == null) Float.NaN else bestOther, if (targetId == null) null else bestOtherId, bestTargetId ?: -1L, yearOf(f.photoUri, years)))
+        }
+        return out
+    }
+
+    private suspend fun anchorYearInfo(sourceId: Long, anchors: AnchorSets): Triple<Map<Int, Int>, Int, List<Int>> {
+        val years = HashMap<String, Int?>()
+        val anchorYears = ArrayList<Int?>()
+        val counts = java.util.TreeMap<Int, Int>()
+        var unknown = 0
+        for (f in dao.getFacesForPerson(sourceId)) {
+            if (f.id !in anchors.anchorIds) continue
+            val y = yearOf(f.photoUri, years)
+            anchorYears.add(y)
+            if (y == null) unknown++ else counts[y] = (counts[y] ?: 0) + 1
+        }
+        val faceYears = dao.getFacesForPerson(sourceId).map { yearOf(it.photoUri, years) }
+        return Triple(counts, unknown, FaceSplitMath.missingYears(faceYears, anchorYears))
+    }
+
+    /**
+     * (b) targetId != null: faces of [sourceId] that look like the unnamed/other person [targetId].
+     * (c) targetId == null: general check, faces of [sourceId] that look clearly more like ANOTHER person's confirmed anchors.
+     * '아님' memory is NOT used as comparison (it may be polluted).
+     */
+    suspend fun planSplitCleanup(sourceId: Long, targetId: Long?): SplitPlan? = mutex.withLock {
+        val source = dao.getPerson(sourceId) ?: return@withLock null
+        if (source.unsorted == 1) return@withLock null
+        val t0 = System.currentTimeMillis()
+        val anchors = anchorSets()
+        val srcAnchors = anchors.byPerson[sourceId]?.size ?: 0
+        val tgtAnchors = if (targetId == null) -1 else anchors.byPerson[targetId]?.size ?: 0
+        val (yearCounts, unknownYears, missing) = anchorYearInfo(sourceId, anchors)
+        val proposed = ArrayList<SplitCandidate>()
+        val notIn = ArrayList<SplitCandidate>()
+        val ambiguous = ArrayList<SplitCandidate>()
+        var belowGate = 0; var marginSource = 0; var notBest = 0; var samePhotoN = 0; var samePhotoDup = 0; var protectedCount = 0
+        val needsSrc = srcAnchors == 0
+        val needsTgt = targetId != null && tgtAnchors <= 0
+        val marginCounts = LinkedHashMap<Float, Int>()
+        if (!needsSrc && !needsTgt) {
+            val scored = scoreFaces(sourceId, targetId, anchors)
+            protectedCount = dao.getFacesForPerson(sourceId).count { it.confirmed == 1 || it.aligned != 1 || it.orphaned != 0 }
+            for (m in Limits.FACE_SPLIT_MARGIN_LOG_VALUES) {
+                marginCounts[m] = scored.count { FaceSplitMath.judge(it.a, it.b, it.other, m) == FaceSplitMath.Verdict.PROPOSE }
+            }
+            val passed = ArrayList<Scored>()
+            for (s in scored) {
+                when (FaceSplitMath.judge(s.a, s.b, s.other)) {
+                    FaceSplitMath.Verdict.PROPOSE -> passed.add(s)
+                    FaceSplitMath.Verdict.BELOW_GATE, FaceSplitMath.Verdict.NO_TARGET_ANCHORS -> belowGate++
+                    FaceSplitMath.Verdict.MARGIN_SOURCE -> {
+                        marginSource++
+                        if (!s.a.isNaN() && s.b > s.a) ambiguous.add(cand(s, "차이 부족"))
+                    }
+                    FaceSplitMath.Verdict.NOT_BEST_OTHER -> {
+                        notBest++
+                        ambiguous.add(cand(s, "다른 인물이 더 닮음"))
+                    }
+                }
+            }
+            // Same-photo rule (target N only): photos that already have ANY face of N; one candidate per photo.
+            val nPhotos = if (targetId != null) dao.getFacesForPerson(targetId).map { it.photoUri }.toHashSet() else hashSetOf()
+            val byPhoto = LinkedHashMap<String, MutableList<Scored>>()
+            for (s in passed.sortedByDescending { it.b - (if (it.a.isNaN()) 0f else it.a) }) {
+                if (targetId != null && s.f.photoUri in nPhotos) {
+                    samePhotoN++
+                    ambiguous.add(cand(s, "같은 사진에 이 아이 얼굴이 이미 있음"))
+                    continue
+                }
+                byPhoto.getOrPut(s.f.photoUri) { ArrayList() }.add(s)
+            }
+            for ((_, list) in byPhoto) {
+                list.forEachIndexed { i, s ->
+                    if (targetId != null && i > 0) {
+                        samePhotoDup++
+                        ambiguous.add(cand(s, "같은 사진의 다른 후보"))
+                    } else if (!s.a.isNaN() && s.a < FaceConfig.FACE_AUTO_ASSIGN_SIM) {
+                        notIn.add(cand(s, "기준에도 없는 모습"))
+                    } else proposed.add(cand(s, "제안"))
+                }
+            }
+        }
+        if (protectedCount > 0) AppLogger.i("FaceIndex", "FACE_SPLIT_PROTECTED: person $sourceId: $protectedCount confirmed/unaligned/orphaned faces not examined")
+        if (marginSource > 0 || notBest > 0) AppLogger.i("FaceIndex", "FACE_SPLIT_MARGIN_SKIP: person $sourceId -> ${targetId ?: "any"}: $marginSource below margin ${Limits.FACE_SPLIT_MARGIN} vs source, $notBest not beating all other persons (rule: ${Limits.FACE_SPLIT_BEAT_ALL_RULE})")
+        if (samePhotoN > 0 || samePhotoDup > 0) AppLogger.i("FaceIndex", "FACE_SPLIT_SAME_PHOTO_SKIP: $samePhotoN in photos that already have a face of person $targetId, $samePhotoDup extra candidates in the same photo -> '애매한 얼굴' (rule: ${Limits.FACE_SPLIT_SAME_PHOTO_RULE})")
+        if (missing.isNotEmpty()) AppLogger.i("FaceIndex", "FACE_SPLIT_ANCHOR_YEARS_MISSING: person $sourceId has faces but no confirmed anchor in years $missing")
+        AppLogger.i("FaceIndex", "FACE_SPLIT_PLAN: person $sourceId -> ${targetId ?: "any other person"}: sourceAnchors=$srcAnchors, targetAnchors=$tgtAnchors, topK=${Limits.FACE_SPLIT_TOP_K}, margin=${Limits.FACE_SPLIT_MARGIN} (NEEDS APPROVAL), proposed=${proposed.size}, notInAnchors=${notIn.size}, ambiguous=${ambiguous.size}, belowGate=$belowGate, needsSourceAnchors=$needsSrc, needsTargetAnchors=$needsTgt, candidatesByMargin=${marginCounts.entries.joinToString(",") { "${it.key}:${it.value}" }}, anchorYears=$yearCounts, missingYears=$missing in ${System.currentTimeMillis() - t0} ms")
+        SplitPlan(sourceId, targetId, proposed.sortedByDescending { it.margin }, notIn, ambiguous, srcAnchors, tgtAnchors, yearCounts, unknownYears, missing, needsSrc, needsTgt, reindexRevision)
+    }
+
+    private fun cand(s: Scored, reason: String) = SplitCandidate(s.f.id, s.f.photoUri, s.a, s.b, s.other, s.otherId, s.dest.takeIf { it >= 0 }, s.year, reason)
+
+    /**
+     * Applies only the candidates the user checked. Moved faces get confirmed=0 and are NOT learned as '아님'
+     * (only the faces directly selected in (a) are learned). Unchecked faces stay, with no learning and no confirmation.
+     * Returns moved count, -1 stale preview, -2 backup failed.
+     */
+    suspend fun applySplitCleanup(plan: SplitPlan, checked: Set<Long>): Int = mutex.withLock {
+        if (plan.revision != reindexRevision) {
+            AppLogger.w("FaceIndex", "FACE_PREVIEW_STALE: split cleanup rejected (reindex ran)")
+            return@withLock -1
+        }
+        val all = plan.proposed + plan.notInAnchors + plan.ambiguous
+        val toMove = all.filter { it.faceId in checked && it.destPersonId != null }
+        if (toMove.isEmpty()) {
+            AppLogger.i("FaceIndex", "FACE_SPLIT_APPLY: person ${plan.sourceId}: nothing checked; nothing moved")
+            return@withLock 0
+        }
+        if (backupBeforeFaceEdit(if (plan.isGeneral) "face_cleanup" else "face_split_cleanup") == null) return@withLock -2
+        val c = clusters()
+        val now = System.currentTimeMillis()
+        var moved = 0
+        var stale = 0
+        val uris = HashSet<String>()
+        runInTransaction {
+            for (x in toMove) {
+                val f = dao.getFace(x.faceId)
+                val dest = x.destPersonId!!
+                if (f == null || f.personId != plan.sourceId || f.confirmed == 1 || dao.getPerson(dest) == null) { stale++; continue }
+                cacheSubtract(c, f)
+                dao.setFacePerson(f.id, dest)
+                if (f.aligned == 1) { inCache.add(f.id); c.add(dest, FaceClustering.fromBytes(f.embedding)) }
+                recordAssignmentForFace(f, dest, source = "manual", path = if (plan.isGeneral) "CLEANUP_ANCHOR_CHECKED" else "SPLIT_CLEANUP_CHECKED", bestSim = x.simTarget, secondBestSim = x.simSource, secondBestPersonId = plan.sourceId, now = now)
+                uris.add(f.photoUri)
+                moved++
+            }
+            deleteIfEmptyUnnamed(plan.sourceId)
+            refreshPhotos(uris)
+        }
+        AppLogger.i("FaceIndex", "FACE_SPLIT_APPLY: person ${plan.sourceId} -> ${plan.targetId ?: "destinations"}: checked=${checked.size}, moved=$moved, unchecked=${all.size - toMove.size} stayed without learning or confirmation, staleSkipped=$stale, learned '아님' +0")
+        moved
+    }
+
+    /** "기준 얼굴로 저장": marks the given faces as confirmed anchors of their current person. */
+    suspend fun confirmFacesAsAnchors(faceIds: Set<Long>): Int {
+        var n = 0
+        for (id in faceIds) { confirmFace(id); n++ }
+        AppLogger.i("FaceIndex", "FACE_SPLIT_ANCHORS_SAVED: $n faces confirmed as anchors by the user")
+        return n
+    }
+
+    /** Select screen order: faces from photos where this person has 2+ faces first (likely a wrong face), then the rest. */
+    suspend fun facesForSelection(personId: Long): List<FaceEntity> = mutex.withLock {
+        val faces = dao.getFacesForPerson(personId)
+        val counts = faces.groupingBy { it.photoUri }.eachCount()
+        val (multi, single) = faces.partition { (counts[it.photoUri] ?: 0) >= 2 }
+        AppLogger.i("FaceIndex", "FACE_SELECT_ORDER: person $personId: ${multi.size} faces from photos with 2+ faces of this person shown first, ${single.size} others")
+        multi.sortedBy { it.photoUri } + single
     }
 }

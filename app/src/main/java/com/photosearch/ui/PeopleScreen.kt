@@ -10,6 +10,8 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -114,6 +116,14 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
     /** 빼기 preview (the face + look-alikes); computed off the main thread. */
     suspend fun planRemove(faceId: Long) = withContext(Dispatchers.Default) { faces.planRemove(faceId) }
 
+    // ---- v1.0.25 face split ----
+    suspend fun facesForSelection(personId: Long) = withContext(Dispatchers.IO) { try { faces.facesForSelection(personId) } catch (e: Exception) { AppLogger.e("People", "selection list failed", e); emptyList() } }
+    suspend fun splitFacesToNewPerson(sourceId: Long, ids: Set<Long>, into: Long? = null) = withContext(Dispatchers.IO) { try { faces.splitFacesToNewPerson(sourceId, ids, into) } catch (e: Exception) { AppLogger.e("People", "split failed", e); null } }
+    suspend fun planSplitCleanup(sourceId: Long, targetId: Long?) = withContext(Dispatchers.Default) { try { faces.planSplitCleanup(sourceId, targetId) } catch (e: Exception) { AppLogger.e("People", "split cleanup plan failed", e); null } }
+    suspend fun applySplitCleanup(plan: FaceIndex.SplitPlan, checked: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applySplitCleanup(plan, checked) } catch (e: Exception) { AppLogger.e("People", "split cleanup apply failed", e); -3 } }
+    suspend fun confirmAnchors(ids: Set<Long>) = withContext(Dispatchers.IO) { try { faces.confirmFacesAsAnchors(ids) } catch (e: Exception) { AppLogger.e("People", "confirm anchors failed", e); 0 } }
+    suspend fun backupFolderBytes() = faces.backupFolderBytes()
+
     /** 정리 preview (faces that do not fit the person); computed off the main thread. */
     suspend fun planCleanup(personId: Long) = withContext(Dispatchers.Default) { faces.planCleanup(personId) }
 
@@ -192,7 +202,11 @@ object PeoplePicker {
         namedSorted(all, excludeId) + all.filter { it.id != excludeId && it.name.isNullOrBlank() && !it.isUnsorted }
 
     /** "자동 분류 안 됨" for the bucket of faces without eye landmarks, "이름 없음" for other unnamed people. */
-    fun label(p: PersonSummary): String = p.name ?: if (p.isUnsorted) "자동 분류 안 됨" else "이름 없음"
+    fun label(p: PersonSummary): String = p.name?.takeIf { it.isNotBlank() } ?: if (p.isUnsorted) "자동 분류 안 됨" else "이름 없음 ${p.id}"
+
+    /** v1.0.25: label for a person known by id (unnamed persons are told apart by id). */
+    fun labelOf(all: List<PersonSummary>, id: Long?, name: String?): String =
+        name?.takeIf { it.isNotBlank() } ?: all.firstOrNull { it.id == id }?.let { label(it) } ?: if (id != null) "이름 없음 $id" else "이름 없음"
 
     fun namedSorted(all: List<PersonSummary>, excludeId: Long): List<PersonSummary> {
         val collator = java.text.Collator.getInstance(java.util.Locale.KOREAN)
@@ -477,7 +491,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                                 })
                                 FaceThumb(ch.faceId, vm, 40.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text("${ch.fromName ?: "이름 없음"} → ${ch.toName ?: "미분류"}", style = MaterialTheme.typography.bodyMedium)
+                                    Text("${PeoplePicker.labelOf(people, ch.fromPersonId, ch.fromName)} → ${if (ch.toPersonId == null) "미분류" else PeoplePicker.labelOf(people, ch.toPersonId, ch.toName)}", style = MaterialTheme.typography.bodyMedium)
                                     Text("유사도 ${"%.2f".format(ch.sim)}${if (ch.isDeferredMove) " · 재색인 보류 이동" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -513,7 +527,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                         items(legacyList, key = { it.faceId }) { lf ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FaceThumb(lf.faceId, vm, 48.dp)
-                                Text((lf.personName ?: "이름 없음") + if (lf.orphaned) " (다시 검출 안 됨)" else "", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Text((lf.personName?.takeIf { it.isNotBlank() } ?: "이름 없음 ${lf.personId}") + if (lf.orphaned) " (다시 검출 안 됨)" else "", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Column(horizontalAlignment = Alignment.End) {
                                     TextButton(onClick = {
                                         vm.confirmFace(lf.faceId) {
@@ -556,7 +570,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             FaceThumb(t.coverFaceId, vm, 40.dp)
-                            Text("${t.name ?: "이름 없음"} · 사진 ${t.photoCount}장")
+                            Text("${PeoplePicker.label(t)} · 사진 ${t.photoCount}장")
                         }
                     }
                 }
@@ -730,7 +744,7 @@ fun PeopleScreen(onBackClick: () -> Unit, vm: PeopleViewModel = viewModel()) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PersonDetailScreen(
     person: PersonSummary,
@@ -749,6 +763,14 @@ fun PersonDetailScreen(
     var removePlan by remember { mutableStateOf<FaceIndex.RemovePlan?>(null) }
     var checking by remember { mutableStateOf(false) }
     var askForget by remember { mutableStateOf(false) }
+    // v1.0.25 face split
+    var selecting by remember { mutableStateOf(false) }
+    var splitChoice by remember { mutableStateOf(false) }
+    var pickSplitTarget by remember { mutableStateOf(false) }
+    var splitPreview by remember { mutableStateOf<FaceIndex.SplitPlan?>(null) }
+    var splitBusy by remember { mutableStateOf(false) }
+    var createdPerson by remember { mutableStateOf<Long?>(null) }
+    var splitPreviewRefresh by remember { mutableStateOf(0) }
     val faces by remember(person.id) { vm.facesOf(person.id) }.collectAsState(initial = emptyList())
     val learned by remember(person.id) { vm.learnedCount(person.id) }.collectAsState(initial = 0)
     var askName by remember(person.id) { mutableStateOf(person.name == null && !person.isUnsorted) }
@@ -780,11 +802,11 @@ fun PersonDetailScreen(
                     OutlinedButton(enabled = !checking, onClick = {
                         checking = true
                         scope.launch {
-                            val p = vm.planCleanup(person.id)
                             checking = false
-                            if (p == null || p.removes.isEmpty()) notify("안 맞는 얼굴이 없어요") else removePlan = p
+                            splitChoice = true
                         }
                     }) { Text(if (checking) "확인 중…" else "안 맞는 얼굴 정리") }
+                    OutlinedButton(onClick = { selecting = true }) { Text("여러 얼굴 선택") }
                     if (learned > 0) {
                         Text("아님 기억 ${learned}개", style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { askForget = true }) { Text("점검/비우기") }
@@ -794,7 +816,7 @@ fun PersonDetailScreen(
             }
             LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), state = faceGrid, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(faces, key = { it.id }) { f ->
-                    Box(Modifier.clickable { faceAction = f }) {
+                    Box(Modifier.combinedClickable(onClick = { faceAction = f }, onLongClick = { if (!person.isUnsorted) selecting = true })) {
                         FaceThumb(f.id, vm, 76.dp, f)
                         if (f.confirmed == 1) {
                             Text("확인", Modifier.align(Alignment.BottomCenter), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
@@ -874,13 +896,13 @@ fun PersonDetailScreen(
                             Modifier.fillMaxWidth().clickable {
                                 pickMerge = false
                                 if (person.name != null && other.name == null) { vm.merge(other.id, person.id); notify("합침") }
-                                else { vm.merge(person.id, other.id); afterAssign(other.id, "${other.name ?: "이름 없음"}(으)로 합침") }
+                                else { vm.merge(person.id, other.id); afterAssign(other.id, "${PeoplePicker.label(other)}(으)로 합침") }
                             }.padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             FaceThumb(other.coverFaceId, vm, 44.dp)
-                            Text("${other.name ?: "이름 없음"} · 사진 ${other.photoCount}장")
+                            Text("${PeoplePicker.label(other)} · 사진 ${other.photoCount}장")
                         }
                     }
                 }
@@ -941,13 +963,122 @@ fun PersonDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             FaceThumb(t.coverFaceId, vm, 40.dp)
-                            Text("${t.name ?: "이름 없음"} · 사진 ${t.photoCount}장")
+                            Text("${PeoplePicker.label(t)} · 사진 ${t.photoCount}장")
                         }
                     }
                 }
             },
             confirmButton = { TextButton(onClick = { moveFace = null }) { Text("취소") } }
         )
+    }
+
+    if (splitChoice) {
+        AlertDialog(
+            onDismissRequest = { splitChoice = false },
+            title = { Text("안 맞는 얼굴 정리") },
+            text = { Text("다른 아이를 골라서 빼려면 '다른 아이를 골라서 빼기'를 누르세요. 기준 얼굴로 전체를 확인하면 다른 인물의 '본인 맞음' 얼굴과 비교해 확실히 다른 사람인 얼굴만 보여 줘요. 결과는 모두 선택 해제 상태로 보여 주고, 체크한 얼굴만 옮겨요.") },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { splitChoice = false; selecting = true }) { Text("다른 아이를 골라서 빼기 (여러 얼굴 선택)") }
+                    if (all.any { it.id != person.id && !it.isUnsorted && it.name.isNullOrBlank() }) TextButton(onClick = { splitChoice = false; pickSplitTarget = true }) { Text("이미 나눈 이름 없는 인물로 찾기") }
+                    TextButton(onClick = {
+                        splitChoice = false
+                        scope.launch {
+                            val p = vm.planSplitCleanup(person.id, null)
+                            if (p == null) notify("정리 확인에 실패했어요. 로그를 확인해 주세요") else splitPreview = p
+                        }
+                    }) { Text("기준 얼굴로 전체 확인") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { splitChoice = false }) { Text("취소") } }
+        )
+    }
+
+    if (pickSplitTarget) {
+        AlertDialog(
+            onDismissRequest = { pickSplitTarget = false },
+            title = { Text("어느 아이의 얼굴을 찾을까요?") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(all.filter { it.id != person.id && !it.isUnsorted && it.name.isNullOrBlank() }, key = { it.id }) { t ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            pickSplitTarget = false
+                            scope.launch { splitPreview = vm.planSplitCleanup(person.id, t.id) }
+                        }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FaceThumb(t.coverFaceId, vm, 40.dp)
+                            Text("${PeoplePicker.label(t)} · 사진 ${t.photoCount}장")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickSplitTarget = false }) { Text("취소") } }
+        )
+    }
+
+    if (selecting) {
+        FaceSelectScreen(
+            person = person, vm = vm, onCancel = { selecting = false },
+            unnamedTargets = all.filter { it.id != person.id && !it.isUnsorted && it.name.isNullOrBlank() },
+            onNewPerson = { ids ->
+                selecting = false
+                scope.launch {
+                    val r = vm.splitFacesToNewPerson(person.id, ids)
+                    if (r == null) notify("새 인물로 옮기지 못했어요 (백업 실패 등). 로그를 확인해 주세요")
+                    else { notify("${r.moved}개를 이름 없음 ${r.newPersonId}(으)로 옮겼어요 · 백업 폴더 ${mb(r.backupBytes)}"); createdPerson = r.newPersonId }
+                }
+            },
+            onSaveAnchors = { ids ->
+                selecting = false
+                scope.launch { val n = vm.confirmAnchors(ids); notify("${n}개를 기준 얼굴로 저장했어요") }
+            },
+            onAddToExisting = { ids, into ->
+                selecting = false
+                scope.launch {
+                    val r = vm.splitFacesToNewPerson(person.id, ids, into)
+                    if (r == null) notify("옮기지 못했어요. 로그를 확인해 주세요")
+                    else { notify("${r.moved}개를 이름 없음 ${r.newPersonId}에 추가했어요 · 백업 폴더 ${mb(r.backupBytes)}"); createdPerson = r.newPersonId }
+                }
+            }
+        )
+    }
+
+    createdPerson?.let { nid ->
+        AlertDialog(
+            onDismissRequest = { createdPerson = null },
+            title = { Text("이름 없음 $nid") },
+            text = { Text("고른 얼굴을 '이름 없음 $nid'(으)로 옮겼어요. ${PeoplePicker.label(person)}에 남은 이 아이의 얼굴을 찾아볼까요?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    createdPerson = null
+                    scope.launch { splitPreview = vm.planSplitCleanup(person.id, nid) }
+                }) { Text("${PeoplePicker.label(person)}에 남은 이 아이의 얼굴 찾기") }
+            },
+            dismissButton = { TextButton(onClick = { createdPerson = null }) { Text("나중에") } }
+        )
+    }
+
+    splitPreview?.let { sp ->
+        key(splitPreviewRefresh) {
+        SplitPreviewScreen(
+            plan = sp, sourceLabel = PeoplePicker.label(person),
+            targetLabel = sp.targetId?.let { tid -> all.firstOrNull { it.id == tid }?.let { PeoplePicker.label(it) } ?: "이름 없음 $tid" },
+            vm = vm,
+            onCancel = { splitPreview = null },
+            onConfirmSource = { fid -> scope.launch { vm.confirmAnchors(setOf(fid)); notify("${PeoplePicker.label(person)} 기준 얼굴로 저장했어요") } },
+            onApply = { checked ->
+                splitPreview = null
+                scope.launch {
+                    val n = vm.applySplitCleanup(sp, checked)
+                    val size = vm.backupFolderBytes()
+                    notify(when {
+                        n >= 0 -> "${n}개 옮겼어요 · 백업 폴더 ${mb(size)}"
+                        n == -2 -> "백업에 실패해서 옮기지 않았어요"
+                        else -> "옮기지 못했어요. 다시 확인해 주세요"
+                    })
+                }
+            }
+        )
+        }
     }
 
     removePlan?.let { rp ->
@@ -1036,7 +1167,7 @@ fun PersonDetailScreen(
     }
 
     plan?.let { pl ->
-        val targetName = all.firstOrNull { it.id == pl.targetId }?.name ?: "이름 없음"
+        val targetName = all.firstOrNull { it.id == pl.targetId }?.let { PeoplePicker.label(it) } ?: "이름 없음 ${pl.targetId}"
         var excluded by remember(pl) { mutableStateOf(emptySet<Long>()) }
         val moving = pl.moves.filter { it.picked || it.faceId !in excluded }
         val movingPhotos = moving.map { it.photoUri }.distinct().size
@@ -1045,7 +1176,7 @@ fun PersonDetailScreen(
             title = { Text("${movingPhotos}장이 같이 옮겨집니다") },
             text = {
                 Column {
-                    Text("${person.name ?: "이름 없음"} → $targetName: 고른 얼굴 1개 + 더 닮은 얼굴 ${moving.size - 1}개 (사진 ${movingPhotos}장)")
+                    Text("${PeoplePicker.label(person)} → $targetName: 고른 얼굴 1개 + 더 닮은 얼굴 ${moving.size - 1}개 (사진 ${movingPhotos}장)")
                     if (pl.moves.size > 1) Text("아닌 얼굴은 눌러서 빼세요. 뺀 얼굴은 그대로 남아요.", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(8.dp))
                     LazyVerticalGrid(columns = GridCells.Adaptive(56.dp), modifier = Modifier.heightIn(max = 300.dp),
