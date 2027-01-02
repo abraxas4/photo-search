@@ -184,7 +184,7 @@ class V1026FixesTest {
     @Test
     fun anchorSaveShownForNamedPersonsAndAmbiguousHasNoCheckAll() {
         val ui = src("ui/FaceSplitUi.kt")
-        assertTrue(ui.contains("TextButton(enabled = selected.isNotEmpty(), onClick = { confirmAnchors = selected }) { Text(\"이 폴더 주인(\${PeoplePicker.label(person)})의 기준 얼굴로 저장\") }"))
+        assertFalse(ui.contains("TextButton(enabled = selected.isNotEmpty(), onClick = { confirmAnchors = selected }) { Text(\"이 폴더 주인(\${PeoplePicker.label(person)})의 기준 얼굴로 저장\") }"))
         assertFalse(ui.contains("if (person.name.isNullOrBlank()) TextButton(enabled = selected.isNotEmpty(), onClick = { onSaveAnchors(selected) })"))
         assertTrue(ui.contains("if (allowAll) TextButton(onClick = {"))
         assertTrue(ui.contains("sections.add(Triple(\"애매한 얼굴\", plan.ambiguous, false))"))

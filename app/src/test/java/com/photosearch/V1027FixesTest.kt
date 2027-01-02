@@ -292,7 +292,7 @@ class V1027FixesTest {
         val split = src("ui/FaceSplitUi.kt")
         val people = src("ui/PeopleScreen.kt")
         val backup = src("ui/BackupDialogs.kt")
-        assertTrue(split.contains("onClick = { confirmAnchors = selected }"))
+        assertFalse(split.contains("onClick = { confirmAnchors = selected }"))
         assertTrue(split.contains("fun AnchorConfirmScreen"))
         assertTrue(people.contains("최근 기준 저장 취소"))
         assertTrue(people.contains("{ Text(\"기준 해제\") }"))

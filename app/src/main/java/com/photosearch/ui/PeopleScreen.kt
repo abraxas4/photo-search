@@ -141,12 +141,14 @@ class PeopleViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun confirmAnchors(ids: Set<Long>) = withContext(Dispatchers.IO) { try { faces.confirmFacesAsAnchors(ids) } catch (e: Exception) { AppLogger.e("People", "confirm anchors failed", e); 0 } }
     suspend fun backupFolderBytes() = faces.backupFolderBytes()
-    suspend fun planMultiSplit(sourceId: Long, ids: Set<Long>, detached: Set<Long>) = withContext(Dispatchers.Default) { try { faces.planMultiSplit(sourceId, ids, detached) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split plan failed", e); null } }
-    suspend fun applyMultiSplit(sourceId: Long, groups: List<List<Long>>, included: Set<Long>, explicit: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applyMultiSplit(sourceId, groups, included, explicit) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split apply failed", e); null } }
+    suspend fun planMultiSplit(sourceId: Long, ids: Set<Long>, detached: Set<Long>, onProgress: ((Float) -> Unit)? = null) = withContext(Dispatchers.Default) { try { faces.planMultiSplit(sourceId, ids, detached, onProgress) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split plan failed", e); null } }
+    suspend fun applyMultiSplit(sourceId: Long, groups: List<List<Long>>, included: Set<Long>, explicit: Set<Long>, youngConfirmed: Set<Long> = emptySet()) = withContext(Dispatchers.IO) { try { faces.applyMultiSplit(sourceId, groups, included, explicit, youngConfirmed) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split apply failed", e); null } }
     suspend fun planSimilarSplit(sourceId: Long, moveOpId: Long) = withContext(Dispatchers.Default) { try { faces.planSimilarSplit(sourceId, moveOpId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split plan failed", e); null } }
-    suspend fun applySimilarSplit(plan: FaceIndex.SimilarSplitPlan, checked: Set<Long>, shown: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applySimilarSplit(plan, checked, shown) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split apply failed", e); -3 } }
+    suspend fun applySimilarSplit(plan: FaceIndex.SimilarSplitPlan, checked: Set<Long>, shown: Set<Long>) = withContext(Dispatchers.IO) { try { faces.applySimilarSplit(plan, checked, shown) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "similar split apply failed", e); -5 } }
     suspend fun multiSplitUndoHistory(sourceId: Long) = withContext(Dispatchers.IO) { try { faces.multiSplitUndoHistory(sourceId) } catch (e: Exception) { AppLogger.e("People", "multi split history failed", e); emptyList() } }
     suspend fun undoMultiSplit(sourceId: Long, opId: Long) = withContext(Dispatchers.IO) { try { faces.undoMultiSplit(sourceId, opId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { AppLogger.e("People", "multi split undo failed", e); 0 } }
+    suspend fun personCoverFaces() = withContext(Dispatchers.IO) { try { faces.personCoverFaces() } catch (e: Exception) { AppLogger.e("People", "cover faces failed", e); emptyMap() } }
+    suspend fun latestMultiSplitMoveOp(sourceId: Long) = withContext(Dispatchers.IO) { try { faces.latestMultiSplitMoveOp(sourceId) } catch (e: Exception) { AppLogger.e("People", "latest multi split failed", e); null } }
     suspend fun singletonSplitPersonIds() = withContext(Dispatchers.IO) { try { faces.singletonSplitPersonIds() } catch (e: Exception) { AppLogger.e("People", "singleton list failed", e); emptySet() } }
 
 
@@ -862,6 +864,17 @@ fun PersonDetailScreen(
                     if (undoHistory.isNotEmpty()) TextButton(onClick = { showAnchorHistory = true }) { Text("최근 기준 저장 취소 (기록 ${undoHistory.size}회)") }
                     val multiUndo by produceState(initialValue = emptyList<FaceIndex.MultiUndoInfo>(), person.id, faces, multiUndoRefresh) { value = vm.multiSplitUndoHistory(person.id) }
                     if (multiUndo.isNotEmpty()) TextButton(onClick = { showMultiUndo = true }) { Text("최근 얼굴 나누기 취소 (기록 ${multiUndo.size}회)") }
+                    if (multiUndo.any { it.kind == "move" }) TextButton(onClick = {
+                        scope.launch {
+                            val op = vm.latestMultiSplitMoveOp(person.id)
+                            if (op == null) notify("다시 찾을 얼굴 나누기 기록이 없어요")
+                            else {
+                                val sp = vm.planSimilarSplit(person.id, op)
+                                if (sp == null) notify("비슷한 얼굴을 찾지 못했어요. 로그를 확인해 주세요")
+                                else similarPlan = sp
+                            }
+                        }
+                    }) { Text("비슷한 얼굴 다시 찾기") }
                 }
             }
             LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), state = faceGrid, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1158,6 +1171,8 @@ fun PersonDetailScreen(
                         n >= 0 -> "${n}개 옮겼어요"
                         n == -2 -> "백업에 실패해서 옮기지 않았어요"
                         n == -3 -> "${PeoplePicker.label(person)}의 기준 얼굴이 없어서 옮기지 않았어요. 먼저 기준 얼굴을 저장해 주세요"
+                        n == -1 -> "사진 분석이 다시 실행되어 옮기지 않았어요. 다시 확인해 주세요"
+                        n == -5 -> "옮기지 못했어요. 로그를 확인해 주세요"
                         else -> "옮기지 못했어요. 다시 확인해 주세요"
                     })
                 }
